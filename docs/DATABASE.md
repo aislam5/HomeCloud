@@ -1,0 +1,21 @@
+# Database design
+
+PostgreSQL; Flyway versioned migrations; UUID primary keys; TIMESTAMPTZ timestamps; BIGINT byte counts. All fields required unless otherwise noted. Store normalized email/username under an explicitly documented case policy.
+
+| Table | Fields |
+|---|---|
+| users | id UUID PK, username VARCHAR(50) unique, email VARCHAR(255) unique, password_hash VARCHAR(255), role VARCHAR(20) USER/ADMIN default USER, is_active BOOLEAN default true, created_at, updated_at |
+| folders | id UUID PK, owner_id UUID FK users, parent_id UUID nullable FK folders, name VARCHAR(255), created_at, updated_at |
+| files | id UUID PK, owner_id UUID FK users, folder_id UUID nullable FK folders, name VARCHAR(255), storage_key VARCHAR(255) unique, mime_type VARCHAR(255), size_bytes BIGINT >=0, created_at, updated_at |
+| storage_quotas | id UUID PK, user_id UUID unique FK users, limit_bytes BIGINT >=0, updated_at |
+| activity_logs | id UUID PK, user_id UUID FK users, action VARCHAR(50), resource_type VARCHAR(30), resource_id UUID nullable, details JSONB nullable, created_at |
+
+Root files/folders use NULL folder_id/parent_id. Folder parents must share the owner's ID. Files and folders may not be moved to another user's folder. Self-referencing folder hierarchy must be acyclic; concurrent moves must not introduce cycles. Prefer composite foreign keys for owner consistency and service validation as needed.
+
+Enforce uniqueness of names in each directory including root (NULL-aware constraints/indexes). Cross-type file/folder name collisions require an explicit coordinated invariant; choose and test a transactional strategy before implementing. Document case policy independently of OS paths. Physical filenames use opaque storage keys. Limit names and reject path separators, control characters and traversal components.
+
+Quota usage is the sum of committed size_bytes per owner; account for in-flight reservations atomically. Exact auxiliary tables/fields for crash recovery and concurrent quota reservations are intentionally left to the implementation design issue, not silently omitted.
+
+Indexes: files(owner_id, folder_id), folders(owner_id, parent_id), activity_logs(user_id, created_at); unique constraints on account identifiers, storage keys and per-user quotas. Use FK restrict for non-empty folders; no destructive cascading through user data. Log deletion without a FK on historical resource_id. Account deletion is out of scope.
+
+Use migrations to define constraints. Hibernate schema validation, not automatic schema modification in deployment.

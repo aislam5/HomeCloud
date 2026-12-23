@@ -1,0 +1,4 @@
+* text=auto eol=lf
+backend/mvnw text eol=lf
+*.bat text eol=crlf
+*.cmd text eol=crlf

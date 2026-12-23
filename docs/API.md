@@ -4,6 +4,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 
 | Method | Path | Purpose |
 |---|---|---|
+| GET | /health | Check whether the HTTP application is responding; 200 |
 | POST | /auth/register | Create USER with default quota; 201 |
 | POST | /auth/login | Authenticate and rotate session; 200 |
 | POST | /auth/logout | Invalidate session; 204 |
@@ -28,7 +29,11 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-22 approved endpoints plus 1 proposed CSRF bootstrap endpoint. Confirm exact token transport with Spring Security implementation. Obtain a fresh token after login/logout as necessary. No password hash, tokens, absolute paths or storage keys in resource responses.
+The bootstrap adds one health endpoint alongside the 22 approved feature endpoints and one proposed CSRF bootstrap endpoint. Confirm exact token transport with Spring Security implementation. Obtain a fresh token after login/logout as necessary. No password hash, tokens, absolute paths or storage keys in resource responses.
+
+## Health check
+
+`GET /api/v1/health` requires no credentials and returns `200 OK` with the JSON body `{"status":"UP"}`. It checks HTTP application liveness only. It exposes no host information and performs no dependency checks.
 
 ## Request/response shapes
 - Register: {username,email,password}; response {id,username,email,role}. Login: {username,password} (proposed identifier), returns public user details and session cookie.

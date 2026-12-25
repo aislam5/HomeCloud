@@ -1,0 +1,96 @@
+# HomeCloud engineering notebook
+
+Use this notebook to trace a request through the code, understand why the pieces are organized this way, and review what changed in each milestone. The [architecture](ARCHITECTURE.md), [API contract](API.md), [database design](DATABASE.md), and [decision records](DECISIONS.md) hold the detailed specifications.
+
+## What runs today
+
+The merged bootstrap runs a React page and one Spring Boot endpoint. The database foundation in [PR #4](https://github.com/aislam5/HomeCloud/pull/4) adds PostgreSQL startup and schema validation. Authentication and file operations are upcoming roadmap items.
+
+```mermaid
+flowchart LR
+    Browser[React page in browser] -->|GET /api/v1/health| Vite[Vite dev server on port 5173]
+    Vite -->|Forwards API request| API[Spring Boot on port 8080]
+    API -->|Returns 200 and status UP| Vite
+    API -.->|Flyway migration and Hibernate validation at startup| DB[(PostgreSQL)]
+```
+
+1. `App.tsx` shows a checking state and calls `checkHealth.ts` using a relative URL. The browser contacts the same origin that served the page.
+2. Vite forwards `/api/v1/` to Spring Boot. Both servers bind to loopback during local development.
+3. `HealthController.java` returns `{"status":"UP"}`. The frontend validates the response and shows whether the backend is reachable. The request times out after five seconds and can be canceled when the component unmounts.
+4. With the database foundation, Spring Boot needs a reachable PostgreSQL database to start. Flyway applies pending schema changes, then Hibernate checks that the Java mappings fit the schema. Once the server is running, the health handler answers without querying PostgreSQL. An `UP` response proves the HTTP process can answer. A database readiness check would answer a different operational question.
+
+## How the planned system fits together
+
+HomeCloud is designed as a **modular monolith**. One Spring Boot application hosts the backend, with code grouped by feature such as users, folders, files, and activity. As those features land, controllers will translate HTTP requests and responses, services will apply business rules and permissions, and repositories will read and write PostgreSQL. DTOs define what crosses the API boundary. For example, a user response can include a username while keeping the password hash inside the backend.
+
+PostgreSQL will hold metadata such as who owns a file, its name, its folder, and its size. A storage interface will manage the bytes on disk through a server-generated key. A user's filename remains a display name. Renaming it can update metadata without moving the bytes on disk. This also makes HomeCloud's naming rules independent of Windows filenames.
+
+The proposed upload flow illustrates a boundary worth designing around. A short database transaction reserves quota, the application streams bytes to temporary storage, and a second transaction commits file metadata and releases the reservation. If the process crashes after it moves the bytes into place but before metadata commits, PostgreSQL cannot roll back that move. Recording the operation before writing gives a later recovery worker enough information to clean up safely. The [storage ADR](adr/0001-storage-consistency.md) describes the proposed rules for retries and concurrent writers. The upload and recovery workflows are future implementation work.
+
+## Change history
+
+### 1. Bootstrap the frontend and backend
+
+**What changed.** The first milestone connected a React page to one Spring Boot endpoint and established local Windows build and test commands. The health request is a small way to verify the route from browser to backend while later features are still being built. [Issue #1](https://github.com/aislam5/HomeCloud/issues/1) · [PR #2](https://github.com/aislam5/HomeCloud/pull/2)
+
+| Files | What to look for |
+| --- | --- |
+| [`frontend/index.html`](../frontend/index.html), [`main.tsx`](../frontend/src/main.tsx), [`App.tsx`](../frontend/src/App.tsx) | The browser entry point, React mount, and the UI states for the connectivity check. |
+| [`checkHealth.ts`](../frontend/src/health/checkHealth.ts), [`checkHealth.test.ts`](../frontend/src/health/checkHealth.test.ts) | The API URL, response validation, timeout and cancellation behavior, and the tests for successful and failed requests. |
+| [`vite.config.ts`](../frontend/vite.config.ts) | Local bind address, port and API forwarding. Relative URLs keep the browser on the frontend's origin. |
+| [`HomeCloudApplication.java`](../backend/src/main/java/com/homecloud/HomeCloudApplication.java), [`HealthController.java`](../backend/src/main/java/com/homecloud/health/HealthController.java), [`HealthResponse.java`](../backend/src/main/java/com/homecloud/health/HealthResponse.java) | The backend entry point, HTTP handler and JSON response shape. |
+| [`HealthControllerTest.java`](../backend/src/test/java/com/homecloud/health/HealthControllerTest.java) | The HTTP contract, including the response body, allowed method and supported format. |
+| [`pom.xml`](../backend/pom.xml), [`package.json`](../frontend/package.json), [`package-lock.json`](../frontend/package-lock.json), [`tsconfig.json`](../frontend/tsconfig.json) | Backend and frontend build setup, dependency resolution, and TypeScript checks. The Maven Wrapper scripts and properties pin the Maven version for the backend. |
+| [`README.md`](../README.md), [`.env.example`](../.env.example), [`.gitignore`](../.gitignore), [`.gitattributes`](../.gitattributes), [design docs](.) | Local commands and example configuration, Git handling of local/generated files and line endings, and the documented product and API boundaries. |
+
+**Try tracing it.** Follow `/api/v1/health` from `checkHealth.ts` through `vite.config.ts` to the Java controller. Run both servers using the README, then stop the backend and reload the page. Which code decides what the user sees after the request fails?
+
+### 2. Add the database foundation
+
+**What changed.** Spring Boot now starts with a PostgreSQL connection, runs a versioned migration, and maps five tables to Java classes. Development and integration tests use separate local PostgreSQL clusters. [Issue #3](https://github.com/aislam5/HomeCloud/issues/3) · [PR #4](https://github.com/aislam5/HomeCloud/pull/4)
+
+| Files | What to look for |
+| --- | --- |
+| [`pom.xml`](../backend/pom.xml), [`application.properties`](../backend/src/main/resources/application.properties), [`.env.example`](../.env.example) | The JPA, JDBC, and Flyway dependencies, environment-based connection settings, Hibernate validation, and the Maven integration test configuration. |
+| [`V1__initial_schema.sql`](../backend/src/main/resources/db/migration/V1__initial_schema.sql) | The `users`, `folders`, `files`, `storage_quotas`, and `activity_logs` tables and their constraints. Flyway records which version was applied so a restart can use the existing schema. |
+| [`UserAccount.java`](../backend/src/main/java/com/homecloud/users/UserAccount.java), [`Folder.java`](../backend/src/main/java/com/homecloud/folders/Folder.java), [`StoredFile.java`](../backend/src/main/java/com/homecloud/files/StoredFile.java), [`StorageQuota.java`](../backend/src/main/java/com/homecloud/storage/StorageQuota.java), [`ActivityLog.java`](../backend/src/main/java/com/homecloud/activity/ActivityLog.java) | JPA maps these Java classes to the five tables. Compare their fields with the migration to see which values are stored and how they are represented. |
+| [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java), [`HealthControllerTest.java`](../backend/src/test/java/com/homecloud/health/HealthControllerTest.java) | The integration suite checks real PostgreSQL constraints and saves and reloads entities through JPA. The health test now loads only the MVC layer, so it can check HTTP behavior without starting a database. |
+| [`.gitignore`](../.gitignore), [`README.md`](../README.md), [`POSTGRESQL.md`](POSTGRESQL.md) | The ignore rule distinguishes Java source in the `storage` package from local storage data. The guides explain how to run the app and use disposable test data. |
+| [`DATABASE.md`](DATABASE.md), [`DECISIONS.md`](DECISIONS.md), [storage ADR](adr/0001-storage-consistency.md), [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | The recorded naming policy, transaction and recovery proposal, and verification results. |
+
+**Why these are database rules.** A database constraint is an invariant, a rule every successful write must satisfy. For example, suppose Alice owns a file and a request tries to set its folder to one owned by Bob. A foreign key on the folder ID alone could accept the write because Bob's folder exists. HomeCloud uses `(owner_id, folder_id)` together, so PostgreSQL rejects the invalid combination. This protects the stored relationship. A future service still has to check that the signed-in caller is allowed to make the request.
+
+**Why root and concurrency matter.** A file in the root has a `NULL` folder ID. Ordinary SQL uniqueness can let multiple rows through when part of the key is `NULL`. The migration uses `NULLS NOT DISTINCT` so two simultaneous inserts for the same owner's root name cannot both commit. Separate constraints on the files and folders tables cover same-type conflicts. The proposed transaction protocol handles collisions across the two tables and cycles spanning multiple folders.
+
+**What was verified.** `./mvnw.cmd -B clean verify` passed 3 HTTP tests and 5 integration tests on a fresh PostgreSQL 18.6 cluster. The tests check repeat startup, JPA round trips, rejected cross-owner writes, and concurrent duplicate inserts. `npm.cmd test` passed all 14 tests, `npm.cmd run build` succeeded, and direct and proxied liveness returned HTTP 200. [Verification details](PROJECT_STATUS.md)
+
+**Try reasoning through a change.** If two requests both check that `notes.txt` is free before either request inserts it, both checks can pass. Decide where to enforce the rule, what error to return for the losing request, and how to write a two-connection test that demonstrates the race.
+
+### Database foundation review follow-up
+
+The review found two separate questions worth testing. Does a fresh database get the right schema? Does the application reach it the same way it will when you run HomeCloud? The earlier suite used a real database through a test-specific connection. The updated suite uses Spring Boot's normal Hikari connection pool and bundled configuration, while taking credentials only from the dedicated test settings. It checks the database identity and that it is empty before Flyway runs. The test for concurrent inserts uses a transaction-local timeout so a reused pooled connection does not inherit it.
+
+| Files | What changed and why |
+| --- | --- |
+| [`V2__harden_storage_metadata.sql`](../backend/src/main/resources/db/migration/V2__harden_storage_metadata.sql), [`DATABASE.md`](DATABASE.md) | A second migration rejects blank and bidirectional-control filenames, compares opaque keys exactly, and blocks blank MIME values and header line breaks. Keeping V1 intact lets an existing V1 database upgrade through Flyway's normal history. A failed V2 validation leaves existing rows in place for deliberate correction. |
+| [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java), [`POSTGRESQL.md`](POSTGRESQL.md) | Expanded checks cover the connection pool, database defaults, mapped values, activity history after file deletion, and migration behavior with existing V1 rows. The setup guide explains why each full test run uses fresh disposable data. |
+| [Storage ADR](adr/0001-storage-consistency.md) | Describes cleanup if an upload loses a race after moving its bytes, quota reservation when file length is unknown, and what callers see when they retry a name or open a download during deletion. These are rules for the future storage implementation. |
+
+**Design trade-off.** An activity index ending in `created_at` can supply part of the requested order, while ties may still need sorting on `id`. The review used a forced index plan, so the result establishes how the index orders rows. The activity feature should measure the actual query before adding index columns that also increase write and storage costs. The same idea applies to the concurrency test: a root-name race proves the database constraint, and the folder and file features still need tests for their own transaction boundaries.
+
+**What was verified.** `./mvnw.cmd -B clean verify` passed 3 HTTP tests and 7 integration tests on disposable PostgreSQL 18.6. The integration tests verified a real Flyway V1-to-V2 upgrade. An invalid V1 row blocked the upgrade. After the test fixture was corrected, V2 applied and preserved the row's ID, owner, and storage key. A separate run against an already migrated test target stopped before Spring Boot started.
+
+**Try tracing the failure.** A file has moved from temporary storage to its final key. The final transaction then finds that another request already claimed the name. Walk through which rows and disk paths a retry needs to check, and explain why it must know whether the metadata commit succeeded before deleting bytes.
+
+### Documentation update — Add the engineering notebook
+
+This file records the system flow, file responsibilities, design trade-offs, and change history. [`AGENTS.md`](../AGENTS.md) asks contributors to update it as part of future work. [`README.md`](../README.md) links to it from the repository entry point. This change is documentation only.
+
+## Updating this notebook
+
+For each project change, add a short entry and update earlier diagrams or explanations when the current flow changes. Record the issue or PR when available. Keep historical entries in place and mark any old behavior that a newer entry replaces.
+
+1. **What changed.** Describe the user-visible or operational effect and link the files that implement, configure, test, or document it. Group related files and explain their role and what changed in them.
+2. **How it works.** Trace one relevant request, startup sequence, or background operation. Name the source of truth and the point where any data is written or validated.
+3. **Why we chose it.** Record the constraint or trade-off that drove the choice. If a rule spans users, services, storage, or two concurrent requests, explain who enforces it and what failure it prevents.
+4. **What we checked.** Record the checks that ran, the expected behavior, and any remaining gap. Label planned behavior and open design decisions so a reader can tell what the current code does.

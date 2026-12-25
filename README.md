@@ -54,6 +54,7 @@ When staging the Maven Wrapper from Windows, use `git add --chmod=+x -- backend/
 
 ## Design sources
 
+- [Engineering notebook](docs/ENGINEERING_NOTEBOOK.md)
 - [Requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Database](docs/DATABASE.md)

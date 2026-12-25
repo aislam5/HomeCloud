@@ -6,14 +6,15 @@ import com.homecloud.files.StoredFile;
 import com.homecloud.folders.Folder;
 import com.homecloud.storage.StorageQuota;
 import com.homecloud.users.UserAccount;
+import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import org.flywaydb.core.Flyway;
+import org.flywaydb.core.api.FlywayException;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import org.postgresql.ds.PGSimpleDataSource;
-import org.postgresql.util.PSQLException;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
@@ -22,10 +23,12 @@ import org.springframework.core.env.StandardEnvironment;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,12 +39,15 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class DatabaseFoundationIT {
+    private static final String TEST_ROLE = "homecloud_test";
     private static ConfigurableApplicationContext application;
     private static DataSource dataSource;
 
@@ -54,15 +60,13 @@ class DatabaseFoundationIT {
                     "HOMECLOUD_TEST_DB_URL must name the disposable homecloud_test database on 127.0.0.1");
         }
 
-        try (ConfigurableApplicationContext initial = start(url, password);
-             Connection connection = initial.getBean(DataSource.class).getConnection()) {
-            assertEquals(1, migrationCount(connection));
+        requireFreshDatabase(url, password);
+        try (ConfigurableApplicationContext initial = start(url, password)) {
+            assertMigrations(testPool(initial, url));
         }
         application = start(url, password);
-        dataSource = application.getBean(DataSource.class);
-        try (Connection connection = dataSource.getConnection()) {
-            assertEquals(1, migrationCount(connection));
-        }
+        dataSource = testPool(application, url);
+        assertMigrations(dataSource);
     }
 
     @AfterAll
@@ -84,24 +88,38 @@ class DatabaseFoundationIT {
         StandardEnvironment environment = new StandardEnvironment();
         environment.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         environment.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
-        PGSimpleDataSource testDataSource = new PGSimpleDataSource();
-        testDataSource.setURL(url);
-        testDataSource.setUser("homecloud_test");
-        testDataSource.setPassword(password);
+        environment.getPropertySources().addFirst(new MapPropertySource("disposablePostgres", Map.of(
+                "spring.config.location", "classpath:/application.properties",
+                "HOMECLOUD_DB_URL", url,
+                "HOMECLOUD_DB_USER", TEST_ROLE,
+                "HOMECLOUD_DB_PASSWORD", password)));
         return new SpringApplicationBuilder(HomeCloudApplication.class)
                 .web(WebApplicationType.NONE)
                 .environment(environment)
-                .properties("spring.config.location=classpath:/application.properties")
-                .initializers(context -> {
-                    context.getBeanFactory().registerSingleton("dataSource", testDataSource);
-                    Map<String, Object> settings = Map.ofEntries(
-                            Map.entry("spring.flyway.enabled", true),
-                            Map.entry("spring.flyway.clean-disabled", true),
-                            Map.entry("spring.jpa.hibernate.ddl-auto", "validate"));
-                    context.getEnvironment().getPropertySources().addFirst(
-                            new MapPropertySource("disposablePostgres", settings));
-                })
                 .run();
+    }
+
+    private static void requireFreshDatabase(String url, String password) throws SQLException {
+        try (Connection connection = DriverManager.getConnection(url, TEST_ROLE, password);
+             PreparedStatement statement = connection.prepareStatement("""
+                     SELECT current_database(), current_user, EXISTS (
+                         SELECT FROM pg_class
+                         JOIN pg_namespace ON pg_namespace.oid = pg_class.relnamespace
+                         WHERE nspname <> 'information_schema' AND left(nspname, 3) <> 'pg_'
+                     )
+                     """); ResultSet result = statement.executeQuery()) {
+            assertTrue(result.next());
+            assertEquals(TEST_ROLE, result.getString(1));
+            assertEquals(TEST_ROLE, result.getString(2));
+            assertFalse(result.getBoolean(3), "Start with a fresh disposable homecloud_test database");
+        }
+    }
+
+    private static HikariDataSource testPool(ConfigurableApplicationContext context, String url) {
+        HikariDataSource pool = assertInstanceOf(HikariDataSource.class, context.getBean(DataSource.class));
+        assertEquals(url, pool.getJdbcUrl());
+        assertEquals(TEST_ROLE, pool.getUsername());
+        return pool;
     }
 
     @Test
@@ -111,28 +129,50 @@ class DatabaseFoundationIT {
         UUID file = UUID.randomUUID();
         UUID quota = UUID.randomUUID();
         UUID activity = UUID.randomUUID();
+        UUID optionalActivity = UUID.randomUUID();
+        String storageKey = UUID.randomUUID().toString();
         Instant writtenAt = Instant.parse("2026-01-01T02:03:04.123456Z");
+        Instant updatedAt = writtenAt.plusSeconds(1);
         Map<String, Object> details = Map.of("mime", "image/jpeg");
 
         try (EntityManager entityManager = application.getBean(EntityManagerFactory.class).createEntityManager()) {
             entityManager.getTransaction().begin();
             entityManager.persist(new UserAccount(owner, owner.toString(), owner + "@example.invalid",
-                    "test fixture", UserAccount.Role.ADMIN, true, writtenAt, writtenAt));
-            entityManager.persist(new Folder(folder, owner, null, "photos", writtenAt, writtenAt));
-            entityManager.persist(new StoredFile(file, owner, folder, "photo.jpg", UUID.randomUUID().toString(),
-                    "image/jpeg", 5, writtenAt, writtenAt));
-            entityManager.persist(new StorageQuota(quota, owner, 50, writtenAt));
+                    "test fixture", UserAccount.Role.ADMIN, true, writtenAt, updatedAt));
+            entityManager.persist(new Folder(folder, owner, null, "photos", writtenAt, updatedAt));
+            entityManager.persist(new StoredFile(file, owner, folder, "photo.jpg", storageKey,
+                    "image/jpeg", 5, writtenAt, updatedAt));
+            entityManager.persist(new StorageQuota(quota, owner, 50, updatedAt));
             entityManager.persist(new ActivityLog(activity, owner, "upload", "file", file, details, writtenAt));
+            entityManager.persist(new ActivityLog(optionalActivity, owner, "login", "user", null, null, writtenAt));
             entityManager.flush();
             entityManager.clear();
-            assertEquals(UserAccount.Role.ADMIN, select(entityManager, "UserAccount", "role", owner, UserAccount.Role.class));
-            assertTrue(select(entityManager, "UserAccount", "active", owner, Boolean.class));
-            assertEquals(writtenAt, select(entityManager, "UserAccount", "createdAt", owner, Instant.class));
-            assertNull(select(entityManager, "Folder", "parentId", folder, UUID.class));
-            assertEquals(folder, select(entityManager, "StoredFile", "folderId", file, UUID.class));
-            assertEquals(5L, select(entityManager, "StoredFile", "sizeBytes", file, Long.class));
-            assertEquals(50L, select(entityManager, "StorageQuota", "limitBytes", quota, Long.class));
-            assertEquals(details, select(entityManager, "ActivityLog", "details", activity, Map.class));
+            assertArrayEquals(new Object[]{owner.toString(), owner + "@example.invalid", "test fixture",
+                    UserAccount.Role.ADMIN, true, writtenAt, updatedAt}, entityManager.createQuery("""
+                    SELECT u.username, u.email, u.passwordHash, u.role, u.active, u.createdAt, u.updatedAt
+                    FROM UserAccount u WHERE u.id = :id
+                    """, Object[].class).setParameter("id", owner).getSingleResult());
+            assertArrayEquals(new Object[]{owner, null, "photos", writtenAt, updatedAt}, entityManager.createQuery("""
+                    SELECT f.ownerId, f.parentId, f.name, f.createdAt, f.updatedAt FROM Folder f WHERE f.id = :id
+                    """, Object[].class).setParameter("id", folder).getSingleResult());
+            assertArrayEquals(new Object[]{owner, folder, "photo.jpg", storageKey, "image/jpeg", 5L, writtenAt, updatedAt},
+                    entityManager.createQuery("""
+                    SELECT f.ownerId, f.folderId, f.name, f.storageKey, f.mimeType, f.sizeBytes, f.createdAt, f.updatedAt
+                    FROM StoredFile f WHERE f.id = :id
+                    """, Object[].class).setParameter("id", file).getSingleResult());
+            assertArrayEquals(new Object[]{owner, 50L, updatedAt}, entityManager.createQuery("""
+                    SELECT q.userId, q.limitBytes, q.updatedAt FROM StorageQuota q WHERE q.id = :id
+                    """, Object[].class).setParameter("id", quota).getSingleResult());
+            String activityProjection = """
+                    SELECT a.userId, a.action, a.resourceType, a.resourceId, a.details, a.createdAt
+                    FROM ActivityLog a WHERE a.id = :id
+                    """;
+            assertArrayEquals(new Object[]{owner, "upload", "file", file, details, writtenAt},
+                    entityManager.createQuery(activityProjection, Object[].class)
+                            .setParameter("id", activity).getSingleResult());
+            assertArrayEquals(new Object[]{owner, "login", "user", null, null, writtenAt},
+                    entityManager.createQuery(activityProjection, Object[].class)
+                            .setParameter("id", optionalActivity).getSingleResult());
             entityManager.getTransaction().rollback();
         }
     }
@@ -183,6 +223,14 @@ class DatabaseFoundationIT {
         try (Connection connection = dataSource.getConnection()) {
             UUID owner = insertUser(connection);
             UUID other = insertUser(connection);
+            try (PreparedStatement defaults = connection.prepareStatement("SELECT role, is_active FROM users WHERE id = ?")) {
+                defaults.setObject(1, owner);
+                try (ResultSet result = defaults.executeQuery()) {
+                    assertTrue(result.next());
+                    assertEquals("USER", result.getString(1));
+                    assertTrue(result.getBoolean(2));
+                }
+            }
             assertSqlState("23505", () -> execute(connection, """
                     UPDATE users SET username = (SELECT username FROM users WHERE id = ?) WHERE id = ?
                     """, owner, other));
@@ -197,11 +245,6 @@ class DatabaseFoundationIT {
             assertSqlState("23505", () -> execute(connection, """
                     INSERT INTO storage_quotas VALUES (?, ?, 0, now())
                     """, UUID.randomUUID(), owner));
-            assertSqlState("23514", () -> insertFolder(connection, owner, null, ".."));
-            assertSqlState("23514", () -> insertFolder(connection, owner, null, "c1\u0085control"));
-            assertSqlState("23514", () -> insertFile(connection, owner, null, "a/b", "traversal", 0));
-            assertSqlState("23514", () -> insertFile(connection, owner, null, "c0\tcontrol", "c0", 0));
-            assertSqlState("23514", () -> insertFile(connection, owner, null, "c1\u009Fcontrol", "c1", 0));
             assertSqlState("23514", () -> insertFile(connection, owner, null, "negative", "negative", -1));
             UUID parent = insertFolder(connection, owner, null, "parent");
             assertSqlState("23514", () -> execute(connection, "UPDATE folders SET parent_id = ? WHERE id = ?", parent, parent));
@@ -209,9 +252,76 @@ class DatabaseFoundationIT {
             String key = UUID.randomUUID().toString();
             UUID file = insertFile(connection, owner, null, "delete me", key, 0);
             assertSqlState("23505", () -> insertFile(connection, other, null, "duplicate key", key, 0));
+            UUID deletion = UUID.randomUUID();
             execute(connection, "INSERT INTO activity_logs VALUES (?, ?, 'delete', 'file', ?, null, now())",
-                    UUID.randomUUID(), owner, file);
+                    deletion, owner, file);
             execute(connection, "DELETE FROM files WHERE id = ?", file);
+            try (PreparedStatement history = connection.prepareStatement("SELECT resource_id FROM activity_logs WHERE id = ?")) {
+                history.setObject(1, deletion);
+                try (ResultSet result = history.executeQuery()) {
+                    assertTrue(result.next());
+                    assertEquals(file, result.getObject(1, UUID.class));
+                }
+            }
+        }
+    }
+
+    @Test
+    void validatesNamesAndMimeMetadataAndComparesStorageKeysExactly() throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            UUID owner = insertUser(connection);
+            for (String invalid : List.of("", ".", "..", "a/b", "a\\b", "a\tb", "a\u007Fb",
+                    "a\u0085b", "a\u009Fb", "   ", "\u00A0", "\u2003\u202F",
+                    "a\u202Eb", "a\u2067b", "a\u061Cb", "a\u200Fb")) {
+                assertSqlState("23514", () -> insertFolder(connection, owner, null, invalid));
+                assertSqlState("23514", () -> insertFile(connection, owner, null, invalid, "invalid", 0));
+            }
+            String rtlName = "\u0635\u0648\u0631\u0629";
+            insertFolder(connection, owner, null, rtlName);
+            UUID file = insertFile(connection, owner, null, rtlName + ".jpg", "key-A", 0);
+            insertFile(connection, owner, null, "photo with spaces.jpg", "key-a", 0);
+            for (String invalid : List.of("", "   ", "\u00A0", "text/plain\r", "text/plain\n")) {
+                assertSqlState("23514", () -> execute(connection, "UPDATE files SET mime_type = ? WHERE id = ?", invalid, file));
+            }
+            try (PreparedStatement metadata = connection.prepareStatement("""
+                    SELECT collation_name FROM information_schema.columns
+                    WHERE table_schema = 'public' AND table_name = 'files' AND column_name = 'storage_key'
+                    """); ResultSet result = metadata.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals("C", result.getString(1));
+            }
+        }
+    }
+
+    @Test
+    void upgradesV1WithoutDiscardingExistingData() throws SQLException {
+        Flyway.configure().dataSource(dataSource).schemas("upgrade_test").target("1").load().migrate();
+        UUID owner = UUID.randomUUID();
+        UUID file = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, """
+                    INSERT INTO upgrade_test.users (id, username, email, password_hash, created_at, updated_at)
+                    VALUES (?, 'owner', 'owner@example.invalid', 'test fixture', now(), now())
+                    """, owner);
+            execute(connection, """
+                    INSERT INTO upgrade_test.files VALUES (?, ?, NULL, ?, 'opaque', 'image/jpeg', 0, now(), now())
+                    """, file, owner, " ");
+            Flyway upgrade = Flyway.configure().dataSource(dataSource).schemas("upgrade_test").load();
+            FlywayException refusal = assertThrows(FlywayException.class, upgrade::migrate);
+            assertTrue(refusal.getMessage().contains("files_visible_name"), refusal::getMessage);
+            execute(connection, "UPDATE upgrade_test.files SET name = 'photo.jpg' WHERE id = ?", file);
+            assertEquals(1, upgrade.migrate().migrationsExecuted);
+            try (PreparedStatement fileQuery = connection.prepareStatement("""
+                    SELECT owner_id, name, storage_key FROM upgrade_test.files WHERE id = ?
+                    """)) {
+                fileQuery.setObject(1, file);
+                try (ResultSet result = fileQuery.executeQuery()) {
+                    assertTrue(result.next());
+                    assertEquals(owner, result.getObject(1, UUID.class));
+                    assertEquals("photo.jpg", result.getString(2));
+                    assertEquals("opaque", result.getString(3));
+                }
+            }
         }
     }
 
@@ -239,28 +349,33 @@ class DatabaseFoundationIT {
 
     private static String claimRootName(UUID owner, CountDownLatch ready, CountDownLatch start) throws Exception {
         try (Connection connection = dataSource.getConnection()) {
-            execute(connection, "SET statement_timeout TO '4s'");
+            connection.setAutoCommit(false);
+            execute(connection, "SET LOCAL statement_timeout = '4s'");
             ready.countDown();
             assertTrue(start.await(5, TimeUnit.SECONDS));
             insertFolder(connection, owner, null, "racing");
+            connection.commit();
             return "inserted";
-        } catch (PSQLException failure) {
-            return failure.getSQLState();
+        } catch (SQLException failure) {
+            if ("23505".equals(failure.getSQLState())) {
+                return "23505";
+            }
+            throw failure;
         }
     }
 
-    private static int migrationCount(Connection connection) throws SQLException {
-        try (PreparedStatement statement = connection.prepareStatement("""
-                SELECT count(*) FROM flyway_schema_history WHERE version = '1' AND success
+    private static void assertMigrations(DataSource pool) throws SQLException {
+        try (Connection connection = pool.getConnection();
+             PreparedStatement statement = connection.prepareStatement("""
+                SELECT version, success FROM flyway_schema_history WHERE version IS NOT NULL ORDER BY installed_rank
                 """); ResultSet result = statement.executeQuery()) {
-            result.next();
-            return result.getInt(1);
+            List<String> versions = new ArrayList<>();
+            while (result.next()) {
+                assertTrue(result.getBoolean("success"));
+                versions.add(result.getString("version"));
+            }
+            assertEquals(List.of("1", "2"), versions);
         }
-    }
-
-    private static <T> T select(EntityManager manager, String entity, String property, UUID id, Class<T> type) {
-        return manager.createQuery("select item." + property + " from " + entity + " item where item.id = :id", type)
-                .setParameter("id", id).getSingleResult();
     }
 
     private static UUID insertUser(Connection connection) throws SQLException {

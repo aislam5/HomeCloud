@@ -53,4 +53,6 @@ Set-Location backend
 Remove-Item Env:HOMECLOUD_TEST_DB_PASSWORD
 ```
 
-Use `.\mvnw.cmd test` for the HTTP contract tests without PostgreSQL. The integration suite starts Spring Boot twice against the selected test cluster to check migration and repeat startup, then exercises schema constraints and the JPA mappings.
+Use `.\mvnw.cmd test` for the HTTP contract tests without PostgreSQL. The integration suite checks that it is connecting to the expected database and role and rejects a database with existing relations before starting Spring Boot. Each full run needs a fresh disposable test database. It loads the application's bundled datasource settings with test credentials through the normal Hikari connection pool, checks migration and repeat startup, then exercises the schema constraints and JPA mappings.
+
+V2 validates existing file and folder rows during migration. On a development database already using V1, invalid names or MIME values can stop startup. Review the reported rows and correct them deliberately before restarting. Flyway leaves the rows in place.

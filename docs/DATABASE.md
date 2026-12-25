@@ -16,6 +16,8 @@ Enforce uniqueness of names in each directory including root (NULL-aware constra
 
 The foundation compares canonical account identifiers exactly using PostgreSQL's `C` collation. Authentication must apply one documented normalization policy before writing or looking up an identifier. File and folder display names also compare exactly using `C` collation. Case variants and different Unicode character sequences are distinct. Opaque storage keys keep these rules independent of Windows filesystem naming.
 
+V2 rejects names made entirely of Unicode whitespace and names containing explicit Unicode bidirectional control characters. Ordinary right-to-left text and internal spaces are valid. V2 uses `C` collation for storage keys and rejects blank MIME values and values containing a carriage return or line feed. When download is implemented, parse and validate the media type before using it as a response header, with `application/octet-stream` as the fallback. The database check alone does not establish that a value is a valid media type.
+
 The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. The proposed shared transaction protocol for cross-type names and multi-folder cycles is described in the [storage and recovery ADR](adr/0001-storage-consistency.md).
 
 Quota usage is the sum of committed size_bytes per owner; account for in-flight reservations atomically. Exact auxiliary tables/fields for crash recovery and concurrent quota reservations are intentionally left to the implementation design issue, not silently omitted.
@@ -23,5 +25,7 @@ Quota usage is the sum of committed size_bytes per owner; account for in-flight 
 Indexes: files(owner_id, folder_id), folders(owner_id, parent_id), activity_logs(user_id, created_at); unique constraints on account identifiers, storage keys and per-user quotas. Use FK restrict for non-empty folders; no destructive cascading through user data. Log deletion without a FK on historical resource_id. Account deletion is out of scope.
 
 The directory uniqueness constraints provide indexes with the `(owner_id, folder_id)` and `(owner_id, parent_id)` prefixes used for listing and foreign key checks.
+
+When implementing activity pagination, check the query plan for `ORDER BY created_at DESC, id DESC` against representative per-user histories. The existing index supplies the timestamp ordering. If sorting timestamp ties is costly, consider extending the index to `(user_id, created_at, id)` in a migration for that feature.
 
 Use migrations to define constraints. Hibernate schema validation, not automatic schema modification in deployment.

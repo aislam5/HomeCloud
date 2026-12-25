@@ -23,3 +23,5 @@ Approved bootstrap decisions:
 - Provision isolated development and test PostgreSQL in issue 2. The bootstrap builds and runs without a database.
 
 Deferred: storage recovery/reservations implementation, exact migration constraints for cross-type names/cycles, production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
+
+- [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md) records the proposed runtime protocol for the folder and file issues.

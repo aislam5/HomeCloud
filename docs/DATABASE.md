@@ -14,8 +14,14 @@ Root files/folders use NULL folder_id/parent_id. Folder parents must share the o
 
 Enforce uniqueness of names in each directory including root (NULL-aware constraints/indexes). Cross-type file/folder name collisions require an explicit coordinated invariant; choose and test a transactional strategy before implementing. Document case policy independently of OS paths. Physical filenames use opaque storage keys. Limit names and reject path separators, control characters and traversal components.
 
+The foundation compares canonical account identifiers exactly using PostgreSQL's `C` collation. Authentication must apply one documented normalization policy before writing or looking up an identifier. File and folder display names also compare exactly using `C` collation. Case variants and different Unicode character sequences are distinct. Opaque storage keys keep these rules independent of Windows filesystem naming.
+
+The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. The proposed shared transaction protocol for cross-type names and multi-folder cycles is described in the [storage and recovery ADR](adr/0001-storage-consistency.md).
+
 Quota usage is the sum of committed size_bytes per owner; account for in-flight reservations atomically. Exact auxiliary tables/fields for crash recovery and concurrent quota reservations are intentionally left to the implementation design issue, not silently omitted.
 
 Indexes: files(owner_id, folder_id), folders(owner_id, parent_id), activity_logs(user_id, created_at); unique constraints on account identifiers, storage keys and per-user quotas. Use FK restrict for non-empty folders; no destructive cascading through user data. Log deletion without a FK on historical resource_id. Account deletion is out of scope.
+
+The directory uniqueness constraints provide indexes with the `(owner_id, folder_id)` and `(owner_id, parent_id)` prefixes used for listing and foreign key checks.
 
 Use migrations to define constraints. Hibernate schema validation, not automatic schema modification in deployment.

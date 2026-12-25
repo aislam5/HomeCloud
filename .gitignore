@@ -8,6 +8,7 @@ target/
 .idea/
 .vscode/
 storage/
+!/backend/src/main/java/com/homecloud/storage/
 data/
 uploads/
 *.dump

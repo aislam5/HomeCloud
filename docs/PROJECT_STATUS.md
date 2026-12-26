@@ -31,6 +31,8 @@ See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning an
 
 ## File lifecycle verification
 
+- Copilot review follow-up — `./mvnw.cmd -B test` passed 12 unit/MVC tests, including null and invalid PATCH request bodies. The controller rejects these before business logic runs.
+
 - `backend` — `./mvnw.cmd -B clean verify` passed 10 unit and MVC tests and 28 integration tests on fresh disposable PostgreSQL 18.6 and Windows storage. The suite exercises metadata validation and owner isolation, root moves, concurrent name claims, intent ownership, pending visibility and name/quota retention, missing objects, failed deletion retries, and deletion with an open native reader.
 - Independent review checked lock ordering and durable intent. Combined verification confirmed the integration coverage. Recovery tests seed durable interrupted states. Host power-loss behavior remains unverified.
 

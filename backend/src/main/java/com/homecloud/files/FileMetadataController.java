@@ -37,6 +37,9 @@ class FileMetadataController {
     @PatchMapping(path = "/{id}", consumes = MediaType.APPLICATION_JSON_VALUE)
     FileResponse update(@AuthenticationPrincipal AccountPrincipal account, @PathVariable String id,
             @RequestBody ObjectNode input) {
+        if (input == null) {
+            throw FileError.invalid("Supply a JSON object containing name or folderId.");
+        }
         JsonNode name = input.get("name");
         JsonNode folder = input.get("folderId");
         int fields = (name == null ? 0 : 1) + (folder == null ? 0 : 1);

@@ -209,6 +209,10 @@ For a manual check, upload a file into a test folder, rename it, move it to root
 
 Verification on Windows used `./mvnw.cmd -B clean verify` against fresh disposable PostgreSQL 18.6. All 10 unit/MVC and 28 integration tests passed. Native open-reader deletion was exercised and completed or recovered according to Windows sharing rules. Independent review found an owner-consistency gap in the draft migration, which the composite foreign key and regression test address.
 
+### File metadata null-body review follow-up
+
+`FileMetadataController.java` explicitly rejects a null PATCH body before accessing its fields. This closes the null dereference identified by Copilot in PR #12 and returns the existing `400 INVALID_REQUEST` response. `FileMetadataControllerTest.java` checks the direct null-body guard and the HTTP boundary with JSON null, a missing body, an array, a scalar, and an empty object. Invalid requests never call the metadata service. `./mvnw.cmd -B test` passed all 12 unit/MVC tests on Windows. `PROJECT_STATUS.md` records this verification. [PR #12](https://github.com/aislam5/HomeCloud/pull/12)
+
 ### File storage permission review follow-up
 
 Copilot identified that inherited filesystem permissions could expose upload bytes to other local accounts. `LocalUploadStorage.java` now restricts the storage directory to its owner before acquiring upload locks or staging bytes. POSIX systems use directory mode `0700` and create staged files atomically with mode `0600`. Windows replaces the directory ACL with an inheritable owner-only grant and creates upload files with an explicit owner-only ACL. Atomic promotion preserves the file's permissions. A filesystem without either permission model rejects uploads. The configured root must be a dedicated directory owned by the service account because the provider tightens its existing permissions. [PR #10](https://github.com/aislam5/HomeCloud/pull/10)

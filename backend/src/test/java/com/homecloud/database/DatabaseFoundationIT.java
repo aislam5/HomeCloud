@@ -54,7 +54,9 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
@@ -349,6 +351,188 @@ class DatabaseFoundationIT {
 
     private record CsrfRequest(MockHttpSession session, String header, String token) {
     }
+
+    @Test
+    void foldersSupportOwnerScopedCrudAndPaginatedContents() throws Exception {
+        FolderClient client = folderClient();
+        mvc.perform(get("/api/v1/folders")).andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/v1/folders").session(client.csrf().session()).contentType("application/json")
+                .content("{\"name\":\"no token\"}")).andExpect(status().isForbidden());
+
+        UUID top = createFolder(client, "Library", null);
+        UUID nested = createFolder(client, "Books", top);
+        UUID empty = createFolder(client, "Archive", top);
+        UUID file;
+        try (Connection connection = dataSource.getConnection()) {
+            file = insertFile(connection, client.owner(), top, "Guide", "private-" + UUID.randomUUID(), 42);
+        }
+        mvc.perform(get("/api/v1/folders").session(client.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(1))
+                .andExpect(jsonPath("$.items[0].id").value(top.toString()));
+        mvc.perform(get("/api/v1/folders").param("parentId", top.toString()).param("size", "1")
+                .param("page", "1").session(client.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(nested.toString()));
+        mvc.perform(get("/api/v1/folders/{id}/contents", top).param("size", "2").param("page", "1")
+                .session(client.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(3))
+                .andExpect(jsonPath("$.totalPages").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(file.toString()))
+                .andExpect(jsonPath("$.items[0].type").value("file"))
+                .andExpect(jsonPath("$.items[0].sizeBytes").value(42))
+                .andExpect(jsonPath("$.items[0].storageKey").doesNotHaveJsonPath());
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", nested), client, "{\"name\":\"Reading\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("Reading"))
+                .andExpect(jsonPath("$.parentId").value(top.toString()));
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", nested), client, "{\"parentId\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.parentId").isEmpty());
+        mvc.perform(get("/api/v1/folders/{id}", nested).session(client.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").value(nested.toString()));
+        mvc.perform(folderWrite(delete("/api/v1/folders/{id}", top), client, ""))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FOLDER_NOT_EMPTY"));
+        mvc.perform(folderWrite(delete("/api/v1/folders/{id}", empty), client, ""))
+                .andExpect(status().isNoContent());
+        mvc.perform(folderWrite(delete("/api/v1/folders/{id}", top), client, ""))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FOLDER_NOT_EMPTY"));
+        mvc.perform(get("/api/v1/folders/{id}", empty).session(client.csrf().session()))
+                .andExpect(status().isNotFound());
+    }
+
+    @Test
+    void foldersRejectForeignResourcesInvalidNamesAndCrossTypeCollisions() throws Exception {
+        FolderClient client = folderClient();
+        FolderClient other = folderClient();
+        UUID self = createFolder(client, "Mine", null);
+        UUID foreign = createFolder(other, "Private", null);
+        for (String path : List.of("/api/v1/folders/" + foreign, "/api/v1/folders/" + foreign + "/contents",
+                "/api/v1/folders?parentId=" + foreign)) {
+            mvc.perform(get(path).session(client.csrf().session()))
+                    .andExpect(status().isNotFound()).andExpect(jsonPath("$.code").value("FOLDER_NOT_FOUND"));
+        }
+        mvc.perform(folderWrite(delete("/api/v1/folders/{id}", foreign), client, ""))
+                .andExpect(status().isNotFound());
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", foreign), client, "{\"name\":\"changed\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", self), client, folderBody(null, foreign)))
+                .andExpect(status().isNotFound());
+        mvc.perform(folderWrite(post("/api/v1/folders"), client, folderBody("new", foreign)))
+                .andExpect(status().isNotFound());
+        for (String body : List.of("{\"name\":7}", "{\"name\":null}", "{\"name\":\"..\"}",
+                "{\"name\":\"\\u00a0\"}", "{\"name\":\"a\\u202eb\"}", "{\"name\":\"\\ud800\"}",
+                "{\"name\":\"bad/path\"}", "{\"name\":\"ok\",\"parentId\":\"1-1-1-1-1\"}",
+                "{\"name\":\"ok\",\"ownerId\":\"" + other.owner() + "\"}", "[]")) {
+            mvc.perform(folderWrite(post("/api/v1/folders"), client, body)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", self), client, "{}"))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/folders").param("size", "101").session(client.csrf().session()))
+                .andExpect(status().isBadRequest());
+        mvc.perform(get("/api/v1/folders").param("page", "-1").session(client.csrf().session()))
+                .andExpect(status().isBadRequest());
+        try (Connection connection = dataSource.getConnection()) {
+            insertFile(connection, client.owner(), null, "Taken", "seed-" + UUID.randomUUID(), 0);
+        }
+        for (String name : List.of("Mine", "Taken")) {
+            mvc.perform(folderWrite(post("/api/v1/folders"), client, folderBody(name, null)))
+                    .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NAME_TAKEN"));
+        }
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", self), client, "{\"name\":\"Taken\"}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("NAME_TAKEN"));
+        createFolder(client, "taken", null);
+        createFolder(client, "😀".repeat(255), null);
+        mvc.perform(folderWrite(post("/api/v1/folders"), client, folderBody("😀".repeat(256), null)))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void opposingFolderMovesCannotCommitACycle() throws Exception {
+        FolderClient client = folderClient();
+        UUID first = createFolder(client, "First", null);
+        UUID second = createFolder(client, "Second", null);
+        var workers = Executors.newFixedThreadPool(2);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try {
+            Future<Integer> forward = workers.submit(() -> moveAfterSignal(client, first, second, ready, start));
+            Future<Integer> reverse = workers.submit(() -> moveAfterSignal(client, second, first, ready, start));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(Set.of(200, 409), Set.copyOf(List.of(forward.get(10, TimeUnit.SECONDS),
+                    reverse.get(10, TimeUnit.SECONDS))));
+        } finally {
+            start.countDown();
+            workers.shutdownNow();
+        }
+        mvc.perform(get("/api/v1/folders").session(client.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(1));
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", first), client, folderBody(null, first)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FOLDER_CYCLE"));
+        UUID corruptRoot;
+        try (Connection connection = dataSource.getConnection()) {
+            corruptRoot = insertFolder(connection, client.owner(), null, "Legacy A");
+            UUID corruptChild = insertFolder(connection, client.owner(), corruptRoot, "Legacy B");
+            execute(connection, "UPDATE folders SET parent_id = ? WHERE id = ?", corruptChild, corruptRoot);
+        }
+        mvc.perform(folderWrite(patch("/api/v1/folders/{id}", first), client, folderBody(null, corruptRoot)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FOLDER_CYCLE"));
+        mvc.perform(folderWrite(post("/api/v1/folders"), client, folderBody("New child", corruptRoot)))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("FOLDER_CYCLE"));
+    }
+
+    private static int moveAfterSignal(FolderClient client, UUID source, UUID target, CountDownLatch ready,
+            CountDownLatch start) throws Exception {
+        ready.countDown();
+        assertTrue(start.await(5, TimeUnit.SECONDS));
+        return mvc.perform(folderWrite(patch("/api/v1/folders/{id}", source), client, folderBody(null, target)))
+                .andReturn().getResponse().getStatus();
+    }
+
+    private static FolderClient folderClient() throws Exception {
+        String username = "folder-" + UUID.randomUUID();
+        String peer = "192.0.2.31";
+        CsrfRequest preLogin = csrf(null);
+        var registration = mvc.perform(authPost("register", preLogin,
+                registration(username, username + "@example.invalid")).with(request -> {
+                    request.setRemoteAddr(peer);
+                    return request;
+                })).andExpect(status().isCreated()).andReturn();
+        UUID owner = UUID.fromString(new JsonMapper().readTree(registration.getResponse().getContentAsString())
+                .get("id").asString());
+        var authenticated = mvc.perform(authPost("login", preLogin, login(username, TEST_PASSWORD)).with(request -> {
+            request.setRemoteAddr(peer);
+            return request;
+        })).andExpect(status().isOk()).andReturn();
+        return new FolderClient(owner, csrf((MockHttpSession) authenticated.getRequest().getSession(false)));
+    }
+
+    private static UUID createFolder(FolderClient client, String name, UUID parent) throws Exception {
+        var created = mvc.perform(folderWrite(post("/api/v1/folders"), client, folderBody(name, parent)))
+                .andExpect(status().isCreated()).andExpect(header().exists("Location")).andReturn();
+        return UUID.fromString(new JsonMapper().readTree(created.getResponse().getContentAsString())
+                .get("id").asString());
+    }
+
+    private static String folderBody(String name, UUID parent) {
+        var body = new JsonMapper().createObjectNode();
+        if (name != null) {
+            body.put("name", name);
+        }
+        if (parent == null) {
+            body.putNull("parentId");
+        } else {
+            body.put("parentId", parent.toString());
+        }
+        return body.toString();
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder folderWrite(
+            org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder request, FolderClient client,
+            String body) {
+        return request.session(client.csrf().session()).header(client.csrf().header(), client.csrf().token())
+                .contentType("application/json").content(body);
+    }
+
+    private record FolderClient(UUID owner, CsrfRequest csrf) {}
 
     @Test
     void roundTripsAllFiveTablesThroughJpa() {

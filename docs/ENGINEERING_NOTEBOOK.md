@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The merged bootstrap runs a React page and an HTTP liveness endpoint. The database foundation in [PR #4](https://github.com/aislam5/HomeCloud/pull/4) adds PostgreSQL startup and schema validation. The authentication branch adds registration and session endpoints. The React page still shows connectivity, and the login UI and file operations are future milestones.
+The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Authentication provides registration and session endpoints. The folder API adds navigation and writes for signed-in users. The login UI and file operations are future milestones.
 
 ```mermaid
 flowchart LR
@@ -134,6 +134,34 @@ An anonymous browser needs a session to receive a CSRF token. In [`AuthControlle
 [`AccountService.java`](../backend/src/main/java/com/homecloud/auth/AccountService.java) now computes BCrypt before opening the account transaction. The account and quota still commit together, and the initial administrator check still runs under its database lock. This keeps the database connection available to other work during the CPU-intensive password hash.
 
 [`AuthRateLimitTest.java`](../backend/src/test/java/com/homecloud/auth/AuthRateLimitTest.java) covers capacity, expiry, concurrent use and the delay returned to a caller. [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java) checks HTTP `429`, CSRF session creation, restoration of the original timeout on login, and the existing registration and authentication flows. The final `./mvnw.cmd -B verify` run passed 6 unit and MVC tests and 12 integration tests on disposable PostgreSQL 18.6.
+
+### 4. Add the folder API
+
+An authenticated user can list, create, read, rename, move, and delete their folders. Each folder can also list its immediate contents in a shared page of file and folder metadata. Root has a null parent ID. [Issue #7](https://github.com/aislam5/HomeCloud/issues/7)
+
+```mermaid
+flowchart LR
+    Session[Spring Security verifies the session] --> Controller[Folder controller reads the account ID]
+    Controller --> Service[Folder service starts a write transaction]
+    Service --> Lock[Repository locks the owner row]
+    Lock --> Checks[Check ownership, names and ancestors]
+    Checks --> Write[Apply and commit the change]
+```
+
+| Files | What changed and why |
+| --- | --- |
+| [`AuthConfiguration.java`](../backend/src/main/java/com/homecloud/auth/AuthConfiguration.java), [`AccountPrincipal.java`](../backend/src/main/java/com/homecloud/auth/AccountPrincipal.java) | The folder routes require an authenticated session. The principal supplies the account UUID and existing CSRF rules protect writes. |
+| [`FolderController.java`](../backend/src/main/java/com/homecloud/folders/FolderController.java), [`FolderError.java`](../backend/src/main/java/com/homecloud/folders/FolderError.java), [`FolderResponses.java`](../backend/src/main/java/com/homecloud/folders/FolderResponses.java) | Parse UUIDs, validate the JSON shape, distinguish omitted PATCH fields from null, and translate errors into API responses. |
+| [`FolderService.java`](../backend/src/main/java/com/homecloud/folders/FolderService.java) | Owns the folder rules and transaction boundaries. It acquires the owner lock before inspecting related rows and rejects nonempty deletion, name conflicts, and invalid parent chains. |
+| [`FolderRepository.java`](../backend/src/main/java/com/homecloud/folders/FolderRepository.java) | Runs owner-scoped queries and combines public file and folder fields before sorting and pagination. The list count and rows share a database snapshot for each request. |
+| [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java) | Exercises the secured API with PostgreSQL, including root moves, owner isolation, mixed entries, invalid names, and opposing moves. |
+| [`API.md`](API.md), [`DATABASE.md`](DATABASE.md), [storage ADR](adr/0001-storage-consistency.md), [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | Record API behavior, the lock protocol, and verification. |
+
+**Why lock before reading.** If A and B start as siblings, one request can try to move A under B while another tries to move B under A. Each move looks valid against the original tree. The owner-row lock makes the second transaction wait before reading the tree. After the first commits, the second sees the changed hierarchy and rejects the cycle. Different owners can still write independently. The future file writers must use the same lock when claiming a name. [PostgreSQL transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html)
+
+**What was verified.** `./mvnw.cmd -B clean verify` independently passed 6 unit and MVC tests and 15 integration tests on disposable PostgreSQL 18.6. [Verification details](PROJECT_STATUS.md)
+
+**Try tracing a failure.** In an authenticated test session, create a parent and child. Try deleting the parent and check for `409`. PATCH the child with `{"parentId":null}`, then delete the now-empty parent and check for `204`. Follow each ownership and emptiness check through the service. [Folder API contract](API.md#folder-management)
 
 ## Updating this notebook
 

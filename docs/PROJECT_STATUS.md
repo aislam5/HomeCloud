@@ -6,7 +6,8 @@
 | --- | --- | --- |
 | 1. Bootstrap | [Issue #1](https://github.com/aislam5/HomeCloud/issues/1), [PR #2](https://github.com/aislam5/HomeCloud/pull/2) | Merged |
 | 2. Database foundation | [Issue #3](https://github.com/aislam5/HomeCloud/issues/3), [PR #4](https://github.com/aislam5/HomeCloud/pull/4) | Merged. |
-| 3. Authentication and security | [Roadmap](ROADMAP.md) | Implemented and independently verified on `feature/authentication-security`. |
+| 3. Authentication and security | [Issue #5](https://github.com/aislam5/HomeCloud/issues/5), [PR #6](https://github.com/aislam5/HomeCloud/pull/6) | Merged. |
+| 4. Folder management | [Issue #7](https://github.com/aislam5/HomeCloud/issues/7) | Implemented and independently verified on `feature/folder-management`. |
 
 ## Database foundation verification
 
@@ -21,3 +22,7 @@ See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning an
 - `backend` — after the review follow-up, `./mvnw.cmd -B verify` passed 6 unit and MVC tests and 12 integration tests on fresh disposable PostgreSQL 18.6. The suite covers the authentication lifecycle, concurrent duplicate registration, deactivation, quota creation, first-admin provisioning, CSRF session allocation, and rate limiting.
 - Windows HTTP smoke test — a local-dev session cookie was `HttpOnly` and `SameSite=Lax`. Login rotated the cookie and replaying the old cookie returned `401`. Logout rejected a stale CSRF token and returned `204` with a fresh one.
 - `frontend` — `npm.cmd test` passed all 14 tests. `npm.cmd run build` succeeded.
+
+## Folder management verification
+
+- `backend` — `./mvnw.cmd -B clean verify` passed 6 unit and MVC tests and 15 integration tests on fresh, disposable PostgreSQL 18.6. Coverage includes owner isolation, CSRF, root moves, mixed contents, name conflicts, nonempty deletion, and opposing concurrent moves.

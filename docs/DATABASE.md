@@ -18,7 +18,7 @@ The foundation compares canonical account identifiers exactly using PostgreSQL's
 
 V2 rejects names made entirely of Unicode whitespace and names containing explicit Unicode bidirectional control characters. Ordinary right-to-left text and internal spaces are valid. V2 uses `C` collation for storage keys and rejects blank MIME values and values containing a carriage return or line feed. When download is implemented, parse and validate the media type before using it as a response header, with `application/octet-stream` as the fallback. The database check alone does not establish that a value is a valid media type.
 
-The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. The proposed shared transaction protocol for cross-type names and multi-folder cycles is described in the [storage and recovery ADR](adr/0001-storage-consistency.md).
+The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. Folder writes use the owner-row lock protocol in the [storage and recovery ADR](adr/0001-storage-consistency.md) to check cross-type names and multi-folder cycles. Future file writers must acquire the same lock before checking or claiming a directory name.
 
 Quota usage is the sum of committed size_bytes per owner; account for in-flight reservations atomically. Exact auxiliary tables/fields for crash recovery and concurrent quota reservations are intentionally left to the implementation design issue, not silently omitted.
 

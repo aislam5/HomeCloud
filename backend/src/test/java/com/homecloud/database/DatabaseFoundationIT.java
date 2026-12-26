@@ -3,8 +3,10 @@ package com.homecloud.database;
 import com.homecloud.HomeCloudApplication;
 import com.homecloud.activity.ActivityLog;
 import com.homecloud.files.StoredFile;
+import com.homecloud.files.UploadRecovery;
 import com.homecloud.folders.Folder;
 import com.homecloud.storage.StorageQuota;
+import com.homecloud.storage.UploadStorage;
 import com.homecloud.users.UserAccount;
 import com.zaxxer.hikari.HikariDataSource;
 import jakarta.persistence.EntityManager;
@@ -15,8 +17,10 @@ import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import org.junit.jupiter.api.io.TempDir;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.web.server.context.WebServerApplicationContext;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
@@ -27,11 +31,23 @@ import org.springframework.web.context.WebApplicationContext;
 import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.net.Socket;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -68,6 +84,11 @@ class DatabaseFoundationIT {
     private static DataSource dataSource;
     private static MockMvc mvc;
     private static final String TEST_PASSWORD = "a-disposable-password";
+    private static final String BOUNDARY = "homecloud-test-boundary";
+    private static final String MULTIPART = "multipart/form-data; boundary=" + BOUNDARY;
+
+    @TempDir
+    static Path testStorage;
 
     @BeforeAll
     static void migrateAndRestart() throws SQLException {
@@ -82,7 +103,11 @@ class DatabaseFoundationIT {
         try (ConfigurableApplicationContext initial = start(url, password, WebApplicationType.NONE, Map.of())) {
             assertMigrations(testPool(initial, url));
         }
-        application = start(url, password, WebApplicationType.SERVLET, Map.of());
+        application = start(url, password, WebApplicationType.SERVLET, Map.of(
+                "homecloud.storage.root", testStorage.toString(),
+                "homecloud.storage.max-upload-bytes", "2048",
+                "homecloud.storage.reserve-bytes", "0",
+                "homecloud.storage.recovery-delay-ms", "3600000"));
         dataSource = testPool(application, url);
         assertMigrations(dataSource);
         mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) application).apply(springSecurity()).build();
@@ -317,7 +342,11 @@ class DatabaseFoundationIT {
 
     private static int submitRegistration(CountDownLatch start, CsrfRequest csrf, String body) throws Exception {
         assertTrue(start.await(5, TimeUnit.SECONDS));
-        return mvc.perform(authPost("register", csrf, body)).andReturn().getResponse().getStatus();
+        return mvc.perform(authPost("register", csrf, body).with(request -> {
+            // Keep this database race independent of real HTTP registrations on loopback.
+            request.setRemoteAddr("198.51.100.10");
+            return request;
+        })).andReturn().getResponse().getStatus();
     }
 
     private static CsrfRequest csrf(MockHttpSession session) throws Exception {
@@ -535,6 +564,293 @@ class DatabaseFoundationIT {
     private record FolderClient(UUID owner, CsrfRequest csrf) {}
 
     @Test
+    void uploadsAndDownloadsBinaryBytesThroughTomcatWithSessionAndCsrf() throws Exception {
+        var client = httpFileClient();
+        var http = client.http();
+        var base = client.base();
+        var token = client.token();
+        String cookie = client.cookie();
+        byte[] bytes = {0, 1, 13, 10, 45, 45, (byte) 255};
+        var upload = httpRequest(base, "/api/v1/files").header("Cookie", cookie).header("Content-Type", MULTIPART)
+                .header(token.header(), token.value())
+                .POST(HttpRequest.BodyPublishers.ofByteArray(multipart("binary.dat", bytes, null, false)));
+        HttpResponse<String> created = http.send(upload.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, created.statusCode(), created::body);
+        var file = new JsonMapper().readTree(created.body());
+        assertEquals("binary.dat", file.get("name").asString());
+        assertEquals(bytes.length, file.get("sizeBytes").asInt());
+        assertTrue(file.get("folderId").isNull());
+        assertFalse(file.has("storageKey"));
+
+        String downloadPath = "/api/v1/files/" + UUID.fromString(file.get("id").asString()) + "/download";
+        assertEquals(downloadPath, created.headers().firstValue("Location").orElseThrow());
+        var download = http.send(httpRequest(base, downloadPath).header("Cookie", cookie).GET().build(),
+                HttpResponse.BodyHandlers.ofByteArray());
+        assertEquals(200, download.statusCode());
+        assertEquals("application/octet-stream", download.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(download.headers().firstValue("Content-Disposition").orElseThrow().startsWith("attachment"));
+        assertArrayEquals(bytes, download.body());
+        assertEquals(401, http.send(httpRequest(base, downloadPath).GET().build(),
+                HttpResponse.BodyHandlers.discarding()).statusCode());
+        mvc.perform(get(downloadPath).session(folderClient().csrf().session())).andExpect(status().isNotFound());
+
+        var unsupported = httpRequest(base, "/api/v1/files").header("Cookie", cookie).header("Content-Type", "text/plain")
+                .header(token.header(), token.value()).POST(HttpRequest.BodyPublishers.ofString("plain text"));
+        var rejected = http.send(unsupported.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(415, rejected.statusCode());
+        assertEquals("UNSUPPORTED_MEDIA_TYPE", new JsonMapper().readTree(rejected.body()).get("code").asString());
+    }
+
+    private static HttpFileClient httpFileClient() throws Exception {
+        int port = ((WebServerApplicationContext) application).getWebServer().getPort();
+        URI base = URI.create("http://127.0.0.1:" + port);
+        HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+        HttpResponse<String> initial = http.send(httpRequest(base, "/api/v1/auth/csrf").GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, initial.statusCode());
+        String initialCookie = sessionCookie(initial);
+        var initialToken = new JsonMapper().readTree(initial.body());
+        String username = "upload-" + UUID.randomUUID();
+        var registration = httpRequest(base, "/api/v1/auth/register")
+                .header("Content-Type", "application/json").header("Cookie", initialCookie)
+                .header(initialToken.get("headerName").asString(), initialToken.get("token").asString())
+                .POST(HttpRequest.BodyPublishers.ofString(registration(username, username + "@example.invalid")));
+        var registered = http.send(registration.build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, registered.statusCode());
+        UUID owner = UUID.fromString(new JsonMapper().readTree(registered.body()).get("id").asString());
+        var signIn = httpRequest(base, "/api/v1/auth/login")
+                .header("Content-Type", "application/json").header("Cookie", initialCookie)
+                .header(initialToken.get("headerName").asString(), initialToken.get("token").asString())
+                .POST(HttpRequest.BodyPublishers.ofString(login(username, TEST_PASSWORD)));
+        HttpResponse<Void> authenticated = http.send(signIn.build(), HttpResponse.BodyHandlers.discarding());
+        assertEquals(200, authenticated.statusCode());
+        String cookie = sessionCookie(authenticated);
+        HttpResponse<String> refreshed = http.send(httpRequest(base, "/api/v1/auth/csrf")
+                .header("Cookie", cookie).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertEquals(200, refreshed.statusCode());
+        var token = new JsonMapper().readTree(refreshed.body());
+        return new HttpFileClient(http, base, owner, cookie,
+                new HttpFileToken(token.get("headerName").asString(), token.get("token").asString()));
+    }
+
+    private record HttpFileClient(HttpClient http, URI base, UUID owner, String cookie, HttpFileToken token) {}
+    private record HttpFileToken(String header, String value) {}
+
+    @Test
+    void folderClaimsTheNameWhileTheUploadIsStreaming() throws Exception {
+        var client = httpFileClient();
+        UUID parent = createHttpFolder(client, "parent", null);
+        for (UUID destination : new UUID[] {null, parent}) {
+            String name = "claimed.dat";
+            byte[] body = multipart(name, new byte[1024], destination, false);
+            try (Socket socket = new Socket(client.base().getHost(), client.base().getPort())) {
+                socket.setSoTimeout(5000);
+                var output = socket.getOutputStream();
+                String headers = "POST /api/v1/files HTTP/1.1\r\nHost: " + client.base().getAuthority()
+                        + "\r\nCookie: " + client.cookie() + "\r\n" + client.token().header() + ": " + client.token().value()
+                        + "\r\nContent-Type: " + MULTIPART + "\r\nContent-Length: " + body.length
+                        + "\r\nConnection: close\r\n\r\n";
+                output.write(headers.getBytes(StandardCharsets.US_ASCII));
+                int prefix = body.length - 512;
+                output.write(body, 0, prefix);
+                output.flush();
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (uploadReservationCount(client.owner()) == 0 && System.nanoTime() < deadline) {
+                    Thread.sleep(25);
+                }
+                assertEquals(1, uploadReservationCount(client.owner()), "Reserve before the last file bytes arrive");
+                createHttpFolder(client, name, destination);
+                output.write(body, prefix, body.length - prefix);
+                output.flush();
+                String reply = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                assertTrue(reply.startsWith("HTTP/1.1 409 "), reply);
+                assertTrue(reply.contains("NAME_TAKEN"), reply);
+                assertNoUploadReservations(client.owner());
+            }
+        }
+    }
+
+    private static UUID createHttpFolder(HttpFileClient client, String name, UUID parent) throws Exception {
+        String body = parent == null ? "{\"name\":\"" + name + "\"}"
+                : "{\"name\":\"" + name + "\",\"parentId\":\"" + parent + "\"}";
+        var request = httpRequest(client.base(), "/api/v1/folders").header("Content-Type", "application/json")
+                .header("Cookie", client.cookie()).header(client.token().header(), client.token().value())
+                .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+        var response = client.http().send(request, HttpResponse.BodyHandlers.ofString());
+        assertEquals(201, response.statusCode(), response::body);
+        return UUID.fromString(new JsonMapper().readTree(response.body()).get("id").asString());
+    }
+
+    @Test
+    void validatesMultipartOrderOwnershipNamesAndLimitsWithoutRetainingFailedReservations() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID parent = createFolder(owner, "parent", null);
+        UUID foreign = createFolder(other, "foreign", null);
+        createFolder(owner, "taken.dat", parent);
+        byte[] bytes = {1, 2, 3};
+
+        mvc.perform(post("/api/v1/files").session(owner.csrf().session()).contentType(MULTIPART)
+                .content(multipart("missing-token.dat", bytes, parent, false))).andExpect(status().isForbidden());
+        mvc.perform(fileUpload(owner, "trailing.dat", bytes, parent, true)).andExpect(status().isBadRequest());
+        mvc.perform(fileUpload(owner, "foreign.dat", bytes, foreign, false)).andExpect(status().isNotFound());
+        mvc.perform(fileUpload(owner, "../invalid.dat", bytes, parent, false)).andExpect(status().isBadRequest());
+        mvc.perform(fileUpload(owner, "taken.dat", bytes, parent, false)).andExpect(status().isConflict());
+        mvc.perform(fileUpload(owner, "large.dat", new byte[2049], parent, false)).andExpect(status().is(413));
+        assertNoUploadReservations(owner.owner());
+
+        mvc.perform(fileUpload(owner, "trailing.dat", bytes, parent, false))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.folderId").value(parent.toString()));
+        mvc.perform(fileUpload(owner, "trailing.dat", bytes, parent, false)).andExpect(status().isConflict());
+        assertNoUploadReservations(owner.owner());
+    }
+
+    @Test
+    void concurrentUploadsCannotSpendTheSameQuota() throws Exception {
+        FolderClient owner = folderClient();
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE storage_quotas SET limit_bytes = 2500 WHERE user_id = ?", owner.owner());
+        }
+        CountDownLatch ready = new CountDownLatch(2);
+        CountDownLatch start = new CountDownLatch(1);
+        ExecutorService pool = Executors.newFixedThreadPool(2);
+        try {
+            Future<Integer> first = pool.submit(() -> uploadAfterSignal(owner, "first.dat", ready, start));
+            Future<Integer> second = pool.submit(() -> uploadAfterSignal(owner, "second.dat", ready, start));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(List.of(201, 403), List.of(first.get(10, TimeUnit.SECONDS),
+                    second.get(10, TimeUnit.SECONDS)).stream().sorted().toList());
+        } finally {
+            pool.shutdownNow();
+        }
+        assertNoUploadReservations(owner.owner());
+    }
+
+    @Test
+    void recoverySkipsActiveWriterThenRemovesBothIncompleteDiskStates() throws Exception {
+        FolderClient owner = folderClient();
+        byte[] bytes = {3, 5, 8};
+        String committed = mvc.perform(fileUpload(owner, "committed.dat", bytes, null, false))
+                .andExpect(status().isCreated()).andReturn().getResponse().getHeader("Location");
+        UploadStorage storage = application.getBean(UploadStorage.class);
+        UploadRecovery recovery = application.getBean(UploadRecovery.class);
+        UUID staged = UUID.randomUUID();
+        UUID promoted = UUID.randomUUID();
+        try (UploadStorage.Lease activeWriter = storage.tryLock(promoted).orElseThrow()) {
+            insertExpiredReservation(owner.owner(), promoted);
+            storage.stage(promoted, new ByteArrayInputStream(bytes), bytes.length);
+            storage.promote(promoted);
+            recovery.reconcile();
+            assertEquals(1, uploadReservationCount(owner.owner()));
+            try (var input = storage.open(promoted)) {
+                assertArrayEquals(bytes, input.readAllBytes());
+            }
+        }
+        try (UploadStorage.Lease interruptedWriter = storage.tryLock(staged).orElseThrow()) {
+            insertExpiredReservation(owner.owner(), staged);
+            storage.stage(staged, new ByteArrayInputStream(bytes), bytes.length);
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE upload_reservations SET retry_after = now() WHERE owner_id = ?", owner.owner());
+        }
+        recovery.reconcile();
+        assertNoUploadReservations(owner.owner());
+        assertThrows(IOException.class, () -> storage.open(promoted));
+        try (UploadStorage.Lease lease = storage.tryLock(staged).orElseThrow()) {
+            assertEquals(bytes.length, storage.stage(staged, new ByteArrayInputStream(bytes), bytes.length));
+            storage.discard(staged);
+        }
+        var download = mvc.perform(get(committed).session(owner.csrf().session()))
+                .andExpect(status().isOk()).andReturn().getResponse();
+        assertArrayEquals(bytes, download.getContentAsByteArray());
+    }
+
+    private static void insertExpiredReservation(UUID owner, UUID storage) throws SQLException {
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, """
+                    INSERT INTO upload_reservations (storage_id, owner_id, reserved_bytes, retry_after)
+                    VALUES (?, ?, 10, now() - interval '1 minute')
+                    """, storage, owner);
+        }
+    }
+
+    @Test
+    void recoveryRetriesWhenAnObjectCannotBeRemoved() throws Exception {
+        FolderClient owner = folderClient();
+        UUID key = UUID.randomUUID();
+        insertExpiredReservation(owner.owner(), key);
+        Path blockedObject = Files.createDirectory(testStorage.resolve("object-" + key));
+        Path blocker = Files.createFile(blockedObject.resolve("holds-directory-open"));
+        var recovery = application.getBean(UploadRecovery.class);
+        recovery.reconcile();
+        assertEquals(1, uploadReservationCount(owner.owner()));
+
+        Files.delete(blocker);
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE upload_reservations SET retry_after = now() WHERE storage_id = ?", key);
+        }
+        recovery.reconcile();
+        assertNoUploadReservations(owner.owner());
+        assertFalse(Files.exists(blockedObject));
+    }
+
+    private static int uploadAfterSignal(FolderClient owner, String name, CountDownLatch ready, CountDownLatch start)
+            throws Exception {
+        ready.countDown();
+        assertTrue(start.await(5, TimeUnit.SECONDS));
+        return mvc.perform(fileUpload(owner, name, new byte[1700], null, false)).andReturn().getResponse().getStatus();
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder fileUpload(
+            FolderClient client, String name, byte[] bytes, UUID folder, boolean trailingFolder) {
+        return post("/api/v1/files").session(client.csrf().session()).header(client.csrf().header(), client.csrf().token())
+                .contentType(MULTIPART).content(multipart(name, bytes, folder, trailingFolder));
+    }
+
+    private static byte[] multipart(String name, byte[] file, UUID folder, boolean trailingFolder) {
+        ByteArrayOutputStream body = new ByteArrayOutputStream();
+        String folderPart = "--" + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"folderId\"\r\n\r\n"
+                + folder + "\r\n";
+        if (folder != null && !trailingFolder) {
+            body.writeBytes(folderPart.getBytes(StandardCharsets.US_ASCII));
+        }
+        body.writeBytes(("--" + BOUNDARY + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\""
+                + name + "\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        body.writeBytes(file);
+        body.writeBytes("\r\n".getBytes(StandardCharsets.US_ASCII));
+        if (folder != null && trailingFolder) {
+            body.writeBytes(folderPart.getBytes(StandardCharsets.US_ASCII));
+        }
+        body.writeBytes(("--" + BOUNDARY + "--\r\n").getBytes(StandardCharsets.US_ASCII));
+        return body.toByteArray();
+    }
+
+    private static HttpRequest.Builder httpRequest(URI base, String path) {
+        return HttpRequest.newBuilder(base.resolve(path)).timeout(Duration.ofSeconds(10));
+    }
+
+    private static String sessionCookie(HttpResponse<?> response) {
+        return response.headers().firstValue("Set-Cookie").orElseThrow().split(";", 2)[0];
+    }
+
+    private static void assertNoUploadReservations(UUID owner) throws SQLException {
+        assertEquals(0, uploadReservationCount(owner));
+    }
+
+    private static int uploadReservationCount(UUID owner) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement query = connection.prepareStatement(
+                     "SELECT COUNT(*) FROM upload_reservations WHERE owner_id = ?")) {
+            query.setObject(1, owner);
+            try (ResultSet result = query.executeQuery()) {
+                assertTrue(result.next());
+                return result.getInt(1);
+            }
+        }
+    }
+
+    @Test
     void roundTripsAllFiveTablesThroughJpa() {
         UUID owner = UUID.randomUUID();
         UUID folder = UUID.randomUUID();
@@ -718,7 +1034,7 @@ class DatabaseFoundationIT {
             execute(connection, """
                     INSERT INTO upgrade_test.files VALUES (?, ?, NULL, ?, 'opaque', 'image/jpeg', 0, now(), now())
                     """, file, owner, " ");
-            Flyway upgrade = Flyway.configure().dataSource(dataSource).schemas("upgrade_test").load();
+            Flyway upgrade = Flyway.configure().dataSource(dataSource).schemas("upgrade_test").target("2").load();
             FlywayException refusal = assertThrows(FlywayException.class, upgrade::migrate);
             assertTrue(refusal.getMessage().contains("files_visible_name"), refusal::getMessage);
             execute(connection, "UPDATE upgrade_test.files SET name = 'photo.jpg' WHERE id = ?", file);
@@ -786,7 +1102,7 @@ class DatabaseFoundationIT {
                 assertTrue(result.getBoolean("success"));
                 versions.add(result.getString("version"));
             }
-            assertEquals(List.of("1", "2"), versions);
+            assertEquals(List.of("1", "2", "3"), versions);
         }
     }
 

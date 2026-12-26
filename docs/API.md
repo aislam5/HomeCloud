@@ -29,7 +29,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-Authentication, folder management, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
+Authentication, folder management, upload, download, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
 
 ## Health check
 
@@ -69,6 +69,16 @@ Use the same authenticated session and CSRF rules as the auth endpoints. Missing
 - Storage usage: {usedBytes,limitBytes}. Dashboard: {fileCount,folderCount,usedBytes,limitBytes,recentActivity}.
 - Admin account update: {isActive}; quota: {limitBytes}. Never accept user role via registration or generic account update.
 - Activity: {id,action,resourceType,resourceId,createdAt,details} sanitized for user visibility.
+
+## File uploads and downloads
+
+`POST /api/v1/files` requires an authenticated session and a valid CSRF request header. Send `multipart/form-data` with an optional `folderId` text part containing the destination UUID, then one `file` part with a filename. Omit `folderId` for the account's root. The file part must come last. A successful response returns `201`, public file metadata, and a `Location` header for the download route.
+
+Quota is reserved before file bytes are written. With a request `Content-Length`, the reservation uses the smaller of that length and the configured file limit. The request length includes multipart framing, so an upload close to the quota can exceed it even when the file itself would fit. With no request length, the reservation uses the full configured limit. Only the actual file size is charged after commit. Oversized files return `413`, insufficient quota returns `403 QUOTA_EXCEEDED`, and confirmed insufficient volume space returns `507 DISK_FULL`.
+
+Upload returns `404` if the destination folder is missing or belongs to another account. A conflicting file or folder name returns `409 NAME_TAKEN`. If another request changes the destination or claims the name while the upload streams, the same checks run again before commit.
+
+`GET /api/v1/files/{id}/download` returns the owner's committed bytes with `Content-Type: application/octet-stream`, `Content-Disposition: attachment` and the file's byte length. Filenames appear in the attachment header with UTF-8 encoding. Missing files and files that belong to someone else return `404`. A committed record whose bytes cannot be opened returns a generic `500`.
 
 ## Errors
 JSON {status,code,message}; optional fieldErrors for validation. Use 400 invalid request, 401 no session, 403 denied/quota, 404 missing or other owner's resource, 409 duplicate/conflict/non-empty folder, 413 upload too large, 429 rate limit, 500 unexpected, 507 physical storage exhausted. Never leak stack traces or physical paths.

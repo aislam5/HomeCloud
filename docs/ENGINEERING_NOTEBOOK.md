@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Authentication provides registration and session endpoints. The folder API adds navigation and writes for signed-in users. The login UI and file operations are future milestones.
+The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage folders and upload and download files through the API. The login and file browser screens, file listing, rename, move, and deletion are later milestones.
 
 ```mermaid
 flowchart LR
@@ -23,9 +23,9 @@ flowchart LR
 
 HomeCloud is designed as a **modular monolith**. One Spring Boot application hosts the backend, with code grouped by feature such as users, folders, files, and activity. As those features land, controllers will translate HTTP requests and responses, services will apply business rules and permissions, and repositories will read and write PostgreSQL. DTOs define what crosses the API boundary. For example, a user response can include a username while keeping the password hash inside the backend.
 
-PostgreSQL will hold metadata such as who owns a file, its name, its folder, and its size. A storage interface will manage the bytes on disk through a server-generated key. A user's filename remains a display name. Renaming it can update metadata without moving the bytes on disk. This also makes HomeCloud's naming rules independent of Windows filenames.
+PostgreSQL holds the file's owner, display name, folder, and size. The storage provider manages its bytes using a server-generated key. The storage key is independent of the display name and the public file ID. A future rename can update metadata without moving the bytes on disk.
 
-The proposed upload flow illustrates a boundary worth designing around. A short database transaction reserves quota, the application streams bytes to temporary storage, and a second transaction commits file metadata and releases the reservation. If the process crashes after it moves the bytes into place but before metadata commits, PostgreSQL cannot roll back that move. Recording the operation before writing gives a later recovery worker enough information to clean up safely. The [storage ADR](adr/0001-storage-consistency.md) describes the proposed rules for retries and concurrent writers. The upload and recovery workflows are future implementation work.
+An upload uses a short database transaction to reserve quota, streams to temporary storage, and commits metadata in a second transaction. If the process stops after moving the bytes but before committing, the reservation still exists. The recovery worker uses the same filesystem lock and checks the reservation before cleaning up. [Storage ADR](adr/0001-storage-consistency.md)
 
 ## Change history
 
@@ -162,6 +162,29 @@ flowchart LR
 **What was verified.** `./mvnw.cmd -B clean verify` independently passed 6 unit and MVC tests and 15 integration tests on disposable PostgreSQL 18.6. [Verification details](PROJECT_STATUS.md)
 
 **Try tracing a failure.** In an authenticated test session, create a parent and child. Try deleting the parent and check for `409`. PATCH the child with `{"parentId":null}`, then delete the now-empty parent and check for `204`. Follow each ownership and emptiness check through the service. [Folder API contract](API.md#folder-management)
+
+### 5. Stream file uploads and downloads
+
+An authenticated account can upload to its root or to one of its folders, then download the committed file as an attachment. The upload accepts the optional `folderId` before the `file` part so the server can validate ownership and reserve quota before writing the bytes. [Issue #9](https://github.com/aislam5/HomeCloud/issues/9)
+
+| Files | What changed and why |
+| --- | --- |
+| [`AuthConfiguration.java`](../backend/src/main/java/com/homecloud/auth/AuthConfiguration.java), [`FileController.java`](../backend/src/main/java/com/homecloud/files/FileController.java), [`UploadRequest.java`](../backend/src/main/java/com/homecloud/files/UploadRequest.java) | Require an active session and a CSRF header for upload, parse the multipart stream with bounded headers, and stream authorized downloads as attachments. |
+| [`FileResponse.java`](../backend/src/main/java/com/homecloud/files/FileResponse.java), [`FileError.java`](../backend/src/main/java/com/homecloud/files/FileError.java), [`FileResponses.java`](../backend/src/main/java/com/homecloud/files/FileResponses.java) | Return public file metadata and HTTP errors without exposing physical paths or storage keys. |
+| [`FileService.java`](../backend/src/main/java/com/homecloud/files/FileService.java), [`FileRepository.java`](../backend/src/main/java/com/homecloud/files/FileRepository.java), [`V3__upload_reservations.sql`](../backend/src/main/resources/db/migration/V3__upload_reservations.sql) | Reserve quota before file I/O. Commit metadata, upload activity, and reservation release together after checking the destination again. |
+| [`DirectoryName.java`](../backend/src/main/java/com/homecloud/folders/DirectoryName.java), [`FolderRepository.java`](../backend/src/main/java/com/homecloud/folders/FolderRepository.java), [`FolderService.java`](../backend/src/main/java/com/homecloud/folders/FolderService.java) | Share name validation, cross-type conflict checks, and the owner lock with the folder feature. |
+| [`UploadStorage.java`](../backend/src/main/java/com/homecloud/storage/UploadStorage.java), [`LocalUploadStorage.java`](../backend/src/main/java/com/homecloud/storage/LocalUploadStorage.java), [`UploadRecovery.java`](../backend/src/main/java/com/homecloud/files/UploadRecovery.java) | Isolate filesystem operations, bound disk writes, promote by atomic rename, and retry incomplete uploads using the same lock as active writers. |
+| [`pom.xml`](../backend/pom.xml), [`application.properties`](../backend/src/main/resources/application.properties), [`.env.example`](../.env.example), [`.gitignore`](../.gitignore) | Select the Jakarta-compatible Apache Commons streaming parser, disable container multipart spooling, configure byte limits and the private root, and include the provider tests in Git. |
+| [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java), [`LocalUploadStorageTest.java`](../backend/src/test/java/com/homecloud/storage/LocalUploadStorageTest.java) | Exercise real HTTP transfers, access and order checks, quota and directory races, recovery, atomic promotion, and capacity rejection. |
+| [`README.md`](../README.md), [`API.md`](API.md), [`ARCHITECTURE.md`](ARCHITECTURE.md), [`DATABASE.md`](DATABASE.md), [`DECISIONS.md`](DECISIONS.md), [`PROJECT_STATUS.md`](PROJECT_STATUS.md), [storage ADR](adr/0001-storage-consistency.md) | Document runtime configuration, the client contract, current transaction protocol, and verified behavior. |
+
+**How the two transactions fit.** The owner lock makes quota and directory checks use current state. The first transaction commits the reservation and releases its database locks before the transfer. The filesystem lock stays held until metadata commits or cleanup finishes. If a folder claims the same name during the transfer, the second transaction rejects the upload. Cleanup verifies the reservation still exists before removing either disk object. A successfully committed file has already consumed its reservation, so a lost HTTP response does not trigger deletion.
+
+**Why these boundaries.** Apache Commons FileUpload reads the multipart stream over Jakarta Servlet on Java 17. The request framing gives a conservative byte bound when available. Permanent lock files let recovery and live uploads coordinate after a restart with bounded lock-file growth. A process crash can leave recoverable work. Host power-loss durability has not been verified. [Apache Commons streaming API](https://commons.apache.org/proper/commons-fileupload/streaming.html)
+
+**What was verified.** On Windows, `./mvnw.cmd -B clean verify` passed 9 unit and MVC tests and 21 integration tests against disposable PostgreSQL 18.6. Real Tomcat tests checked byte-for-byte downloads and directory name conflicts that arose during a transfer. Recovery tests seeded interrupted stages and exercised cleanup retries, and the provider rejected writes below the configured disk reserve. The frontend's 14 tests and production build also passed. [Verification details](PROJECT_STATUS.md)
+
+**Try tracing a failure.** Start an upload to a test folder, then create a folder with the same name while the transfer is still running. The upload should return `409 NAME_TAKEN`. Follow the reservation and both possible disk objects through cleanup. [File API contract](API.md#file-uploads-and-downloads)
 
 ## Updating this notebook
 

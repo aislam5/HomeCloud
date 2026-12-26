@@ -11,7 +11,7 @@ import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
 @Repository
-class FolderRepository {
+public class FolderRepository {
     private static final String COLUMNS = "id, parent_id, name, created_at, updated_at";
     private static final String FOLDER_SIBLINGS =
             "folder.owner_id = :owner AND folder.parent_id IS NOT DISTINCT FROM CAST(:parent AS uuid)";
@@ -32,9 +32,13 @@ class FolderRepository {
         this.jdbc = jdbc;
     }
 
-    boolean lockOwner(UUID owner) {
+    public boolean lockOwner(UUID owner) {
         return jdbc.sql("SELECT id FROM users WHERE id = :owner FOR UPDATE")
                 .param("owner", owner).query(UUID.class).optional().isPresent();
+    }
+
+    public boolean containsFolder(UUID owner, UUID id) {
+        return find(owner, id).isPresent();
     }
 
     Optional<FolderRow> find(UUID owner, UUID id) {
@@ -68,7 +72,7 @@ class FolderRepository {
                 .list();
     }
 
-    boolean nameTaken(UUID owner, UUID parent, String name, UUID exceptFolder) {
+    public boolean nameTaken(UUID owner, UUID parent, String name, UUID exceptFolder) {
         return siblings("SELECT EXISTS (SELECT 1 FROM folders folder WHERE " + FOLDER_SIBLINGS
                 + " AND folder.name = :name AND folder.id IS DISTINCT FROM CAST(:except AS uuid))"
                 + " OR EXISTS (SELECT 1 FROM files file WHERE " + FILE_SIBLINGS + " AND file.name = :name)",

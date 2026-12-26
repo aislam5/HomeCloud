@@ -1,6 +1,6 @@
 # Storage consistency, quota reservations, and recovery
 
-Status: Proposed for the folder and file features. Roadmap item 2 defines the transaction protocol. Items 4–7 add the writers and their tests.
+Status: Folder writes implement the owner-row lock described below. The file, quota, and recovery flows remain proposed for their roadmap items.
 
 ## Directory writes
 

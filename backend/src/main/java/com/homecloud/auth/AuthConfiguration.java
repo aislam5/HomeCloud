@@ -86,6 +86,11 @@ class AuthConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/folders", "/api/v1/folders/{id}",
+                                "/api/v1/folders/{id}/contents").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/folders").authenticated()
+                        .requestMatchers(HttpMethod.PATCH, "/api/v1/folders/{id}").authenticated()
+                        .requestMatchers(HttpMethod.DELETE, "/api/v1/folders/{id}").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(new SessionlessCsrfFilter(), CsrfFilter.class)
                 .addFilterBefore(new ActiveAccountFilter(accounts), AnonymousAuthenticationFilter.class)

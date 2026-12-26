@@ -29,7 +29,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-The auth routes and HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
+Authentication, folder management, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
 
 ## Health check
 
@@ -51,11 +51,21 @@ A CSRF session opened before login expires after at most 60 seconds of inactivit
 
 Per 60-second window, each connected peer can start 30 CSRF sessions, submit 30 processed logins, and submit 10 registrations. A validly formatted login also counts toward 10 attempts for its peer and canonical username pair and 100 attempts for that username across peers. A limited request receives `429` with `Retry-After`. The buckets are in memory and reset on restart. Behind a reverse proxy, clients may share a bucket based on the address of the proxy until trusted forwarding is configured.
 
+## Folder management
+
+- `GET /api/v1/folders` lists immediate child folders. Omit `parentId` for root, or supply a folder UUID to list its children. The default page is `0`, the default size is `20`, and size must be between `1` and `100`. Results sort by exact name and then UUID.
+- `POST /api/v1/folders` accepts `name` and an optional `parentId`. The response is `201` with a `Location` header. The create, read, and patch responses include `id`, `name`, `parentId`, `createdAt`, and `updatedAt`. A null parent represents root.
+- `GET /api/v1/folders/{id}/contents` uses the same pagination and returns one list of immediate children. Each item includes `id`, `name`, `type`, `createdAt`, `updatedAt`, `sizeBytes`, and `mimeType`. The type is `folder` or `file`. Size and MIME type are null for folders. If a file and folder have matching sort keys, type breaks the tie.
+- `PATCH /api/v1/folders/{id}` accepts `name`, `parentId`, or both. Omitting a field keeps its value. Explicit `parentId: null` moves the folder to root. Empty patches and unsupported fields return `400`.
+- `DELETE /api/v1/folders/{id}` returns `204` for an empty folder. A folder containing a file or subfolder returns `409 FOLDER_NOT_EMPTY`.
+
+Use the same authenticated session and CSRF rules as the auth endpoints. Missing folders and folders belonging to someone else both return `404`. Folder and file names share a directory namespace. A conflicting name returns `409 NAME_TAKEN`, and an invalid ancestor chain returns `409 FOLDER_CYCLE`.
+
 ## Request/response shapes
 - Registration, login, session and CSRF request shapes are described above.
-- Create folder: {name,parentId}; response {id,name,parentId,createdAt,updatedAt}. 
+- Folder request and response shapes are described above.
 - Upload: multipart file (binary) and optional folderId; response {id,name,sizeBytes,mimeType,folderId,createdAt,updatedAt}.
-- PATCH file: {name?,folderId?}; PATCH folder: {name?,parentId?}. Omitted field stays unchanged; explicit null moves to root. Reject empty/unsupported updates.
+- PATCH file: {name?,folderId?}. Omitted fields keep their value and explicit null moves the file to root. Empty patches and unsupported fields are rejected.
 - Storage usage: {usedBytes,limitBytes}. Dashboard: {fileCount,folderCount,usedBytes,limitBytes,recentActivity}.
 - Admin account update: {isActive}; quota: {limitBytes}. Never accept user role via registration or generic account update.
 - Activity: {id,action,resourceType,resourceId,createdAt,details} sanitized for user visibility.

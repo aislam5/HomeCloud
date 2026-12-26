@@ -30,5 +30,7 @@ See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning an
 
 ## File storage verification
 
+- Copilot review follow-up — `./mvnw.cmd -B clean test` passed 10 tests on Windows, including owner-only ACL checks for the root, staged uploads, and promoted objects. POSIX permission assertions require a POSIX host.
+
 - `backend` — `./mvnw.cmd -B clean verify` passed 9 unit and MVC tests and 21 integration tests on fresh PostgreSQL 18.6 with isolated Windows storage. Tests cover binary transfer through Tomcat, multipart order, access denial, concurrent quota admission, root and nested directory races, active uploads during recovery, and cleanup retries.
 - `frontend` — `npm.cmd test` passed all 14 tests and `npm.cmd run build` succeeded.

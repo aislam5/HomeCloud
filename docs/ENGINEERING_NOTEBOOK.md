@@ -188,6 +188,12 @@ An authenticated account can upload to its root or to one of its folders, then d
 
 ## Updating this notebook
 
+### File storage permission review follow-up
+
+Copilot identified that inherited filesystem permissions could expose upload bytes to other local accounts. `LocalUploadStorage.java` now restricts the storage directory to its owner before acquiring upload locks or staging bytes. POSIX systems use directory mode `0700` and create staged files atomically with mode `0600`. Windows replaces the directory ACL with an inheritable owner-only grant and creates upload files with an explicit owner-only ACL. Atomic promotion preserves the file's permissions. A filesystem without either permission model rejects uploads. The configured root must be a dedicated directory owned by the service account because the provider tightens its existing permissions. [PR #10](https://github.com/aislam5/HomeCloud/pull/10)
+
+`LocalUploadStorageTest.java` checks the root and both staged and final object permissions using the host platform's permission API. `README.md` explains the directory ownership requirement, and `PROJECT_STATUS.md` records verification. On Windows, `./mvnw.cmd -B clean test` passed all 10 tests. POSIX assertions are included but have not run on this Windows host.
+
 For each project change, add a short entry and update earlier diagrams or explanations when the current flow changes. Record the issue or PR when available. Keep historical entries in place and mark any old behavior that a newer entry replaces.
 
 1. **What changed.** Describe the user-visible or operational effect and link the files that implement, configure, test, or document it. Group related files and explain their role and what changed in them.

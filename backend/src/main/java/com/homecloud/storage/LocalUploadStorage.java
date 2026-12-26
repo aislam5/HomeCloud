@@ -10,6 +10,16 @@ import java.nio.channels.OverlappingFileLockException;
 import java.nio.file.FileStore;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.attribute.AclEntry;
+import java.nio.file.attribute.AclEntryFlag;
+import java.nio.file.attribute.AclEntryPermission;
+import java.nio.file.attribute.AclEntryType;
+import java.nio.file.attribute.AclFileAttributeView;
+import java.nio.file.attribute.FileAttribute;
+import java.nio.file.attribute.PosixFileAttributeView;
+import java.nio.file.attribute.PosixFilePermissions;
+import java.util.EnumSet;
+import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -101,7 +111,8 @@ class LocalUploadStorage implements UploadStorage {
         byte[] bytes = new byte[BUFFER_BYTES];
         ByteBuffer buffer = ByteBuffer.wrap(bytes);
         long size = 0;
-        try (FileChannel file = FileChannel.open(staged(key), CREATE_NEW, WRITE, NOFOLLOW_LINKS)) {
+        try (FileChannel file = FileChannel.open(staged(key), Set.of(CREATE_NEW, WRITE, NOFOLLOW_LINKS),
+                privateFilePermissions())) {
             for (;;) {
                 long remaining = maxBytes - size;
                 int readSize = remaining < bytes.length ? (int) remaining + 1 : bytes.length;
@@ -186,6 +197,37 @@ class LocalUploadStorage implements UploadStorage {
         if (!Files.isDirectory(root, NOFOLLOW_LINKS)) {
             throw new IOException("The configured storage root must be a directory.");
         }
+        var serviceAccount = root.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+        if (!Files.getOwner(root, NOFOLLOW_LINKS).equals(serviceAccount)) {
+            throw new IOException("The storage directory must be owned by the service account.");
+        }
+        var posix = Files.getFileAttributeView(root, PosixFileAttributeView.class, NOFOLLOW_LINKS);
+        if (posix != null) {
+            posix.setPermissions(PosixFilePermissions.fromString("rwx------"));
+            return;
+        }
+        var acl = Files.getFileAttributeView(root, AclFileAttributeView.class, NOFOLLOW_LINKS);
+        if (acl == null) {
+            throw new IOException("The storage filesystem must support private permissions.");
+        }
+        acl.setAcl(List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class))
+                .setFlags(AclEntryFlag.FILE_INHERIT, AclEntryFlag.DIRECTORY_INHERIT).build()));
+    }
+
+    private FileAttribute<?>[] privateFilePermissions() throws IOException {
+        if (Files.getFileAttributeView(root, PosixFileAttributeView.class, NOFOLLOW_LINKS) != null) {
+            return new FileAttribute<?>[] {
+                PosixFilePermissions.asFileAttribute(PosixFilePermissions.fromString("rw-------")) };
+        }
+        var acl = Files.getFileAttributeView(root, AclFileAttributeView.class, NOFOLLOW_LINKS);
+        var entries = List.of(AclEntry.newBuilder().setType(AclEntryType.ALLOW).setPrincipal(acl.getOwner())
+                .setPermissions(EnumSet.allOf(AclEntryPermission.class)).build());
+        return new FileAttribute<?>[] {new FileAttribute<List<AclEntry>>() {
+            public String name() { return "acl:acl"; }
+            public List<AclEntry> value() { return entries; }
+        }};
     }
 
     private Path staged(UUID key) {

@@ -9,11 +9,18 @@ Accepted direction:
 - REST API and server-side sessions.
 
 Recommended defaults pending implementation review:
-- 10 GB default quota, 1 GB single-file limit, 30 min idle session timeout; confirm byte units in code.
+- 1 GB single-file limit; confirm byte units in the file storage feature.
 - Reject non-empty folder deletion.
-- Add GET /auth/csrf to the approved 22 endpoints to support SPA/session CSRF.
-- Login by username; choose concrete normalization and error behavior in auth issue.
-- Separate Windows configurations for local dev and private HTTPS deployment.
+- Configure production same-origin routing for private HTTPS deployment.
+
+## Authentication decisions
+
+- Registration creates a regular user and a 10,000,000,000-byte quota in one PostgreSQL transaction. Canonical usernames and email addresses are stripped and lowercased with `Locale.ROOT`; the existing unique constraints settle concurrent duplicate writes.
+- Login uses username and a Spring Security password encoder with BCrypt. The server retains a session with a 30-minute idle timeout. A successful login rotates the session ID and clears the old CSRF token.
+- The default cookie is `Secure`, `HttpOnly`, and `SameSite=Lax`. The `local-dev` profile allows plain HTTP on loopback. The API returns a session-backed CSRF token through `GET /auth/csrf` for the browser to send on unsafe requests.
+- Rate limiting gives CSRF session creation, login, and registration separate bounded capacity. Login uses a per-peer and username pair limit with a higher account-wide limit. A later deployment decision can add a trusted proxy policy when the production network path is known.
+- Before login, session-backed CSRF uses a short idle timeout and a peer limit on session creation. Registration and initial administrator provisioning hash the password before opening the transaction that inserts the account and quota.
+- The first administrator can be provisioned before serving requests using explicit startup settings. Startup refuses to promote a preexisting account or replace its password.
 
 Approved bootstrap decisions:
 

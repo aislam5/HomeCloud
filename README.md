@@ -7,7 +7,7 @@ The application runs on native Windows. The frontend shows whether it can reach 
 ## Stack
 HomeCloud uses React, TypeScript and Vite on the frontend, Java, Spring Boot and Maven on the backend, PostgreSQL with Spring Data JPA and Flyway for persistence, and JUnit and Vitest for tests.
 
-The roadmap adds Spring Security, local filesystem storage and GitHub Actions.
+The backend uses Spring Security for session authentication and CSRF protection. The roadmap adds local filesystem storage and GitHub Actions.
 
 ## Run locally on Windows
 
@@ -19,11 +19,14 @@ Start the backend in one PowerShell window from the repository root.
 $env:HOMECLOUD_DB_URL = 'jdbc:postgresql://127.0.0.1:55432/homecloud_dev'
 $env:HOMECLOUD_DB_USER = 'homecloud_dev'
 $env:HOMECLOUD_DB_PASSWORD = (Get-Credential -UserName 'homecloud_dev' -Message 'Development PostgreSQL password').GetNetworkCredential().Password
+$env:SPRING_PROFILES_ACTIVE = 'local-dev'
 Set-Location backend
 .\mvnw.cmd spring-boot:run
 ```
 
 Spring Boot applies the Flyway migrations and validates the schema before serving requests. After the backend stops, clear the password with `Remove-Item Env:HOMECLOUD_DB_PASSWORD` or close the launching shell.
+
+Use the local-dev profile only on loopback. It allows the browser to send the session cookie over local HTTP. The default profile requires HTTPS for the session cookie. See the [authentication API](docs/API.md#authentication-and-sessions) to try registration, login and logout through the Vite proxy.
 
 Start the frontend in a second PowerShell window from the repository root. Run `npm.cmd ci` after cloning or when dependencies change. For routine restarts, run `npm.cmd run dev` from `frontend\`.
 
@@ -51,6 +54,12 @@ Run `.\mvnw.cmd test` from `backend\` for database-independent backend tests. Fo
 The Vite proxy is for local development. A future deployment needs same-origin routing for the frontend build and the API.
 
 When staging the Maven Wrapper from Windows, use `git add --chmod=+x -- backend/mvnw` to record the executable bit for Unix checkouts.
+
+## Provision the first administrator
+
+For one startup, set `HOMECLOUD_ADMIN_USERNAME`, `HOMECLOUD_ADMIN_EMAIL`, and `HOMECLOUD_ADMIN_PASSWORD` in the backend launch environment. Use an unused username and email and keep the password outside Git and shell history. PowerShell can prompt for it with `(Get-Credential -UserName 'homecloud-admin' -Message 'Initial administrator password').GetNetworkCredential().Password`.
+
+Start the backend normally. Before accepting requests, it creates the first administrator and default quota together. It rejects a conflicting account and leaves an existing matching administrator's credentials intact. Clear the three variables after setup. Public registration always creates a regular user.
 
 ## Design sources
 

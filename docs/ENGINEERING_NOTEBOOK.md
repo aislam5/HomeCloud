@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The merged bootstrap runs a React page and one Spring Boot endpoint. The database foundation in [PR #4](https://github.com/aislam5/HomeCloud/pull/4) adds PostgreSQL startup and schema validation. Authentication and file operations are upcoming roadmap items.
+The merged bootstrap runs a React page and an HTTP liveness endpoint. The database foundation in [PR #4](https://github.com/aislam5/HomeCloud/pull/4) adds PostgreSQL startup and schema validation. The authentication branch adds registration and session endpoints. The React page still shows connectivity, and the login UI and file operations are future milestones.
 
 ```mermaid
 flowchart LR
@@ -85,6 +85,55 @@ The review found two separate questions worth testing. Does a fresh database get
 ### Documentation update — Add the engineering notebook
 
 This file records the system flow, file responsibilities, design trade-offs, and change history. [`AGENTS.md`](../AGENTS.md) asks contributors to update it as part of future work. [`README.md`](../README.md) links to it from the repository entry point. This change is documentation only.
+
+### 3. Add session authentication and registration
+
+**What changed.** The backend can create regular accounts, log users in and out, and return the current user. It can also provision the first administrator during startup. The browser can exercise these endpoints through the Vite proxy while the frontend login screens are still planned. [Roadmap item 3](ROADMAP.md)
+
+```mermaid
+sequenceDiagram
+    participant Browser
+    participant Security as Spring Security
+    participant Auth as Auth controller and service
+    participant DB as PostgreSQL
+    Browser->>Security: GET /auth/csrf
+    Security-->>Browser: Session cookie and token information
+    Browser->>Security: POST /auth/login with cookie and CSRF header
+    Security->>Auth: Validated HTTP request
+    Auth->>DB: Look up canonical username
+    Auth-->>Browser: Rotated session cookie and public account
+    Browser->>Security: GET /auth/me with new cookie
+    Security->>DB: Check account is still active by ID
+    Security-->>Browser: Current public account or 401
+```
+
+CSRF protection checks that a request carrying the browser's session cookie also carries the expected token. Authentication then checks the password against the stored BCrypt value. A successful login rotates the session ID and saves the authenticated security context. A fresh token is needed after login. On later requests, the session identifies an account by UUID and a database check confirms the account is still active. This gives deactivation an effect on the next request even when a browser still has a cookie. [Spring Security session management](https://docs.spring.io/spring-security/reference/servlet/authentication/session-management.html)
+
+| Files | What changed and why |
+| --- | --- |
+| [`AuthConfiguration.java`](../backend/src/main/java/com/homecloud/auth/AuthConfiguration.java), [`AuthController.java`](../backend/src/main/java/com/homecloud/auth/AuthController.java) | Configure the security filters, session, CSRF, and initial admin setup. The controller defines the JSON boundary and explicitly saves the authenticated context on login. |
+| [`AccountService.java`](../backend/src/main/java/com/homecloud/auth/AccountService.java), [`AccountInput.java`](../backend/src/main/java/com/homecloud/auth/AccountInput.java), [`AccountPrincipal.java`](../backend/src/main/java/com/homecloud/auth/AccountPrincipal.java) | Normalize input, check passwords, and create the user and quota in one transaction. The session principal carries the user's identity and role and leaves the stored password hash in the backend. |
+| [`AuthRateLimit.java`](../backend/src/main/java/com/homecloud/auth/AuthRateLimit.java), [`AuthResponses.java`](../backend/src/main/java/com/homecloud/auth/AuthResponses.java), [`AuthError.java`](../backend/src/main/java/com/homecloud/auth/AuthError.java) | Bound the work each peer and account can trigger and give callers predictable errors without exposing login failure details. |
+| [`UserAccount.java`](../backend/src/main/java/com/homecloud/users/UserAccount.java), [`UserAccountRepository.java`](../backend/src/main/java/com/homecloud/users/UserAccountRepository.java), [`StorageQuotaRepository.java`](../backend/src/main/java/com/homecloud/storage/StorageQuotaRepository.java) | Give authentication the account and quota operations it needs. The database's existing unique constraints decide concurrent duplicate writes. |
+| [`pom.xml`](../backend/pom.xml), [`application.properties`](../backend/src/main/resources/application.properties), [`application-local-dev.properties`](../backend/src/main/resources/application-local-dev.properties), [`.env.example`](../.env.example) | Add Spring Security and set secure cookie defaults. The explicit development profile allows a local browser session over loopback HTTP. |
+| [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java), [`AuthRateLimitTest.java`](../backend/src/test/java/com/homecloud/auth/AuthRateLimitTest.java), [`HealthControllerTest.java`](../backend/src/test/java/com/homecloud/health/HealthControllerTest.java) | Exercise registration, session rotation, CSRF, deactivation, admin provisioning, and rate-limit behavior while retaining the health endpoint checks. |
+| [`README.md`](../README.md), [`API.md`](API.md), [`DECISIONS.md`](DECISIONS.md), [`PROJECT_STATUS.md`](PROJECT_STATUS.md) | Explain setup, the auth endpoint contract, design decisions, and verification. |
+
+**Design trade-off.** The limiter uses bounded process memory, which fits a single backend instance and resets on restart. A request from behind a proxy can share the proxy's peer bucket with other clients. If deployment later needs per-client addresses, define which proxies the server trusts before using forwarded headers.
+
+**What was verified.** `./mvnw.cmd -B clean verify` passed 4 unit and MVC tests and 11 integration tests on disposable PostgreSQL. A separate real HTTP check confirmed that login rotates the cookie, the old cookie cannot access `/auth/me`, and logout requires a fresh CSRF token. This check uses a real servlet container because a mock request must be configured to represent a session cookie that the browser actually sent. [Verification details](PROJECT_STATUS.md)
+
+**Try tracing a failure.** Imagine the quota insert fails just after the users insert. Follow both writes through `AccountService.java` and explain why a retry can start from a clean state. Then trace a request that uses a valid cookie after the account is deactivated and point to the check that rejects it.
+
+### Authentication review follow-up
+
+An anonymous browser needs a session to receive a CSRF token. In [`AuthController.java`](../backend/src/main/java/com/homecloud/auth/AuthController.java), the application now checks the peer's creation allowance before opening that session and gives it a short idle timeout. Successful login still rotates the session and restores the configured authenticated timeout. [`AuthConfiguration.java`](../backend/src/main/java/com/homecloud/auth/AuthConfiguration.java) rejects unsafe requests that have no session before Spring Security can materialize a token for them.
+
+[`AuthRateLimit.java`](../backend/src/main/java/com/homecloud/auth/AuthRateLimit.java) gives each limiter its own bounded set of keys. One peer hitting the threshold for an account leaves the account accessible from other peers within its broader limit. [`AuthError.java`](../backend/src/main/java/com/homecloud/auth/AuthError.java) and [`AuthResponses.java`](../backend/src/main/java/com/homecloud/auth/AuthResponses.java) carry the retry delay to the HTTP client. The [API contract](API.md#authentication-and-sessions) describes the limits and token expiration.
+
+[`AccountService.java`](../backend/src/main/java/com/homecloud/auth/AccountService.java) now computes BCrypt before opening the account transaction. The account and quota still commit together, and the initial administrator check still runs under its database lock. This keeps the database connection available to other work during the CPU-intensive password hash.
+
+[`AuthRateLimitTest.java`](../backend/src/test/java/com/homecloud/auth/AuthRateLimitTest.java) covers capacity, expiry, concurrent use and the delay returned to a caller. [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java) checks HTTP `429`, CSRF session creation, restoration of the original timeout on login, and the existing registration and authentication flows. The final `./mvnw.cmd -B verify` run passed 6 unit and MVC tests and 12 integration tests on disposable PostgreSQL 18.6.
 
 ## Updating this notebook
 

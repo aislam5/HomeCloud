@@ -5,8 +5,8 @@
 | Roadmap item | GitHub | Status |
 | --- | --- | --- |
 | 1. Bootstrap | [Issue #1](https://github.com/aislam5/HomeCloud/issues/1), [PR #2](https://github.com/aislam5/HomeCloud/pull/2) | Merged |
-| 2. Database foundation | [Issue #3](https://github.com/aislam5/HomeCloud/issues/3), [PR #4](https://github.com/aislam5/HomeCloud/pull/4) | Implementation and independent verification complete. |
-| 3. Authentication and security | [Roadmap](ROADMAP.md) | Next milestone. |
+| 2. Database foundation | [Issue #3](https://github.com/aislam5/HomeCloud/issues/3), [PR #4](https://github.com/aislam5/HomeCloud/pull/4) | Merged. |
+| 3. Authentication and security | [Roadmap](ROADMAP.md) | Implemented and independently verified on `feature/authentication-security`. |
 
 ## Database foundation verification
 
@@ -15,3 +15,9 @@
 - Windows smoke test — `GET /api/v1/health` returned HTTP 200 with `{"status":"UP"}` directly and through the Vite proxy against an isolated database.
 
 See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning and the [proposed storage ADR](adr/0001-storage-consistency.md) for the transaction rules that later folder and file work must implement and verify.
+
+## Authentication verification
+
+- `backend` — after the review follow-up, `./mvnw.cmd -B verify` passed 6 unit and MVC tests and 12 integration tests on fresh disposable PostgreSQL 18.6. The suite covers the authentication lifecycle, concurrent duplicate registration, deactivation, quota creation, first-admin provisioning, CSRF session allocation, and rate limiting.
+- Windows HTTP smoke test — a local-dev session cookie was `HttpOnly` and `SameSite=Lax`. Login rotated the cookie and replaying the old cookie returned `401`. Logout rejected a stale CSRF token and returned `204` with a fresh one.
+- `frontend` — `npm.cmd test` passed all 14 tests. `npm.cmd run build` succeeded.

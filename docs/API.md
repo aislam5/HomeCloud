@@ -29,7 +29,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-Authentication, folder management, upload, download, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
+Authentication, folder management, file operations, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
 
 ## Health check
 
@@ -79,6 +79,16 @@ Quota is reserved before file bytes are written. With a request `Content-Length`
 Upload returns `404` if the destination folder is missing or belongs to another account. A conflicting file or folder name returns `409 NAME_TAKEN`. If another request changes the destination or claims the name while the upload streams, the same checks run again before commit.
 
 `GET /api/v1/files/{id}/download` returns the owner's committed bytes with `Content-Type: application/octet-stream`, `Content-Disposition: attachment` and the file's byte length. Filenames appear in the attachment header with UTF-8 encoding. Missing files and files that belong to someone else return `404`. A committed record whose bytes cannot be opened returns a generic `500`.
+
+## File metadata and lifecycle
+
+`GET /api/v1/files` lists the owner's immediate files in root or the supplied `folderId`. Results sort by exact name and UUID. The default page is `0`, size defaults to `20`, and size must be between `1` and `100`. The page includes `items`, `page`, `size`, `totalItems`, and `totalPages`. `GET /api/v1/files/{id}` returns the same public metadata as upload.
+
+`PATCH /api/v1/files/{id}` accepts `name`, `folderId`, or both. Omitted fields retain their values. Explicit `folderId: null` moves to root. Empty patches, null names, unsupported fields, invalid names, and malformed UUIDs return `400`. Missing files and foreign files or destinations return `404`. Directory name conflicts with files or folders return `409 NAME_TAKEN`. A successful rename or move preserves the stored bytes.
+
+`DELETE /api/v1/files/{id}` requires a CSRF token and returns `204` after physical removal and metadata finalization. If the object is busy or removal fails, it returns `503 DELETE_PENDING`. The durable intent remains for automatic retry. Pending files disappear from listing, metadata lookup, folder contents, and new downloads, while their directory name and quota usage remain reserved. A repeated DELETE can retry a pending intent. Once complete, another DELETE returns `404`.
+
+Each write uses the existing session and CSRF protection. Rename, move, upload finalization, and deletion intent share the owner lock. Deleting a folder remains forbidden while it holds a pending file deletion.
 
 ## Errors
 JSON {status,code,message}; optional fieldErrors for validation. Use 400 invalid request, 401 no session, 403 denied/quota, 404 missing or other owner's resource, 409 duplicate/conflict/non-empty folder, 413 upload too large, 429 rate limit, 500 unexpected, 507 physical storage exhausted. Never leak stack traces or physical paths.

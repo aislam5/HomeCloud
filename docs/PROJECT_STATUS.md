@@ -8,7 +8,8 @@
 | 2. Database foundation | [Issue #3](https://github.com/aislam5/HomeCloud/issues/3), [PR #4](https://github.com/aislam5/HomeCloud/pull/4) | Merged. |
 | 3. Authentication and security | [Issue #5](https://github.com/aislam5/HomeCloud/issues/5), [PR #6](https://github.com/aislam5/HomeCloud/pull/6) | Merged. |
 | 4. Folder management | [Issue #7](https://github.com/aislam5/HomeCloud/issues/7), [PR #8](https://github.com/aislam5/HomeCloud/pull/8) | Merged. |
-| 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9) | Implemented on `feature/file-storage`. |
+| 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9), [PR #10](https://github.com/aislam5/HomeCloud/pull/10) | Merged. |
+| 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11) | Implemented on `feature/file-lifecycle`. |
 
 ## Database foundation verification
 
@@ -27,6 +28,11 @@ See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning an
 ## Folder management verification
 
 - `backend` — `./mvnw.cmd -B clean verify` passed 6 unit and MVC tests and 15 integration tests on fresh, disposable PostgreSQL 18.6. Coverage includes owner isolation, CSRF, root moves, mixed contents, name conflicts, nonempty deletion, and opposing concurrent moves.
+
+## File lifecycle verification
+
+- `backend` — `./mvnw.cmd -B clean verify` passed 10 unit and MVC tests and 28 integration tests on fresh disposable PostgreSQL 18.6 and Windows storage. The suite exercises metadata validation and owner isolation, root moves, concurrent name claims, intent ownership, pending visibility and name/quota retention, missing objects, failed deletion retries, and deletion with an open native reader.
+- Independent review checked lock ordering and durable intent. Combined verification confirmed the integration coverage. Recovery tests seed durable interrupted states. Host power-loss behavior remains unverified.
 
 ## File storage verification
 

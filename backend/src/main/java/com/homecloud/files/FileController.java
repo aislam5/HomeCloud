@@ -13,6 +13,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -22,14 +23,23 @@ import org.springframework.web.bind.annotation.RestController;
 @RequestMapping("/api/v1/files")
 class FileController {
     private final FileService files;
+    private final DeleteService deletes;
     private final long maxUploadBytes;
 
-    FileController(FileService files, @Value("${homecloud.storage.max-upload-bytes}") long maxUploadBytes) {
+    FileController(FileService files, DeleteService deletes,
+            @Value("${homecloud.storage.max-upload-bytes}") long maxUploadBytes) {
         if (maxUploadBytes <= 0 || maxUploadBytes > Long.MAX_VALUE - UploadRequest.ENVELOPE_BYTES) {
             throw new IllegalArgumentException("Set a positive maximum upload size with room for the multipart envelope.");
         }
         this.files = files;
+        this.deletes = deletes;
         this.maxUploadBytes = maxUploadBytes;
+    }
+
+    @DeleteMapping("/{id}")
+    ResponseEntity<Void> delete(@AuthenticationPrincipal AccountPrincipal account, @PathVariable String id) {
+        deletes.delete(account.id(), UploadRequest.uuid(id));
+        return ResponseEntity.noContent().build();
     }
 
     @PostMapping

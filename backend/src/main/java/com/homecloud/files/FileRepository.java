@@ -61,7 +61,8 @@ class FileRepository {
     }
 
     Optional<FileRow> find(UUID owner, UUID id) {
-        return jdbc.sql("SELECT " + FILE_COLUMNS + " FROM files WHERE owner_id = :owner AND id = :id")
+        return jdbc.sql("SELECT " + FILE_COLUMNS + " FROM files WHERE owner_id = :owner AND id = :id"
+                + " AND NOT EXISTS (SELECT 1 FROM file_deletions WHERE file_id = files.id)")
                 .param("owner", owner).param("id", id).query((row, index) -> readFile(row)).optional();
     }
 

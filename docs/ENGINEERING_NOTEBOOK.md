@@ -125,6 +125,16 @@ CSRF protection checks that a request carrying the browser's session cookie also
 
 **Try tracing a failure.** Imagine the quota insert fails just after the users insert. Follow both writes through `AccountService.java` and explain why a retry can start from a clean state. Then trace a request that uses a valid cookie after the account is deactivated and point to the check that rejects it.
 
+### Authentication review follow-up
+
+An anonymous browser needs a session to receive a CSRF token. In [`AuthController.java`](../backend/src/main/java/com/homecloud/auth/AuthController.java), the application now checks the peer's creation allowance before opening that session and gives it a short idle timeout. Successful login still rotates the session and restores the configured authenticated timeout. [`AuthConfiguration.java`](../backend/src/main/java/com/homecloud/auth/AuthConfiguration.java) rejects unsafe requests that have no session before Spring Security can materialize a token for them.
+
+[`AuthRateLimit.java`](../backend/src/main/java/com/homecloud/auth/AuthRateLimit.java) gives each limiter its own bounded set of keys. One peer hitting the threshold for an account leaves the account accessible from other peers within its broader limit. [`AuthError.java`](../backend/src/main/java/com/homecloud/auth/AuthError.java) and [`AuthResponses.java`](../backend/src/main/java/com/homecloud/auth/AuthResponses.java) carry the retry delay to the HTTP client. The [API contract](API.md#authentication-and-sessions) describes the limits and token expiration.
+
+[`AccountService.java`](../backend/src/main/java/com/homecloud/auth/AccountService.java) now computes BCrypt before opening the account transaction. The account and quota still commit together, and the initial administrator check still runs under its database lock. This keeps the database connection available to other work during the CPU-intensive password hash.
+
+[`AuthRateLimitTest.java`](../backend/src/test/java/com/homecloud/auth/AuthRateLimitTest.java) covers capacity, expiry, concurrent use and the delay returned to a caller. [`DatabaseFoundationIT.java`](../backend/src/test/java/com/homecloud/database/DatabaseFoundationIT.java) checks HTTP `429`, CSRF session creation, restoration of the original timeout on login, and the existing registration and authentication flows. The final `./mvnw.cmd -B verify` run passed 6 unit and MVC tests and 12 integration tests on disposable PostgreSQL 18.6.
+
 ## Updating this notebook
 
 For each project change, add a short entry and update earlier diagrams or explanations when the current flow changes. Record the issue or PR when available. Keep historical entries in place and mark any old behavior that a newer entry replaces.

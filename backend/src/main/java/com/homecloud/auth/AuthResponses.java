@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
@@ -20,9 +21,9 @@ class AuthResponses {
 
     @ExceptionHandler(AuthError.class)
     ResponseEntity<ErrorBody> authError(AuthError failure) {
-        var response = ResponseEntity.status(failure.status);
+        var response = ResponseEntity.status(failure.status).cacheControl(CacheControl.noStore());
         if (failure.status == HttpStatus.TOO_MANY_REQUESTS) {
-            response.header(HttpHeaders.RETRY_AFTER, Integer.toString(AuthRateLimit.WINDOW_SECONDS));
+            response.header(HttpHeaders.RETRY_AFTER, Long.toString(failure.retryAfterSeconds));
         }
         return response.body(new ErrorBody(failure.status.value(), failure.code, failure.getMessage()));
     }
@@ -57,6 +58,7 @@ class AuthResponses {
 
     private static void write(HttpServletResponse response, int status, String code, String message) throws IOException {
         response.setStatus(status);
+        response.setHeader(HttpHeaders.CACHE_CONTROL, "no-store");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
         response.setCharacterEncoding(StandardCharsets.UTF_8.name());
         response.getWriter().write("{\"status\":%d,\"code\":\"%s\",\"message\":\"%s\"}".formatted(status, code, message));

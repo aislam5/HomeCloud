@@ -1,55 +1,73 @@
 package com.homecloud.auth;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
-import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.Map;
-import org.springframework.http.HttpStatus;
 
 final class AuthRateLimit {
-    static final int WINDOW_SECONDS = 60;
+    private static final int WINDOW_SECONDS = 60;
     private static final int MAX_KEYS = 10_000;
     private final Clock clock;
-    private final Map<String, Bucket> buckets = new HashMap<>();
-    private Instant nextSweep = Instant.MIN;
+    private final Map<String, Bucket> csrfPeers = new LinkedHashMap<>();
+    private final Map<String, Bucket> loginPeers = new LinkedHashMap<>();
+    private final Map<String, Bucket> loginPairs = new LinkedHashMap<>();
+    private final Map<String, Bucket> loginAccounts = new LinkedHashMap<>();
+    private final Map<String, Bucket> registrationPeers = new LinkedHashMap<>();
+    private Instant lastSeen = Instant.MIN;
 
     AuthRateLimit(Clock clock) {
         this.clock = clock;
     }
 
     synchronized void loginPeer(String peer) {
-        consume("login-ip:" + peer, 30);
+        consume(loginPeers, peer, 30);
     }
 
-    synchronized void loginAccount(String username) {
-        consume("login-user:" + username, 10);
+    synchronized void loginAccount(String peer, String username) {
+        consume(loginPairs, peer + ":" + username, 10);
+        consume(loginAccounts, username, 100);
     }
 
     synchronized void register(String peer) {
-        consume("register-ip:" + peer, 10);
+        consume(registrationPeers, peer, 10);
     }
 
-    private void consume(String key, int limit) {
-        Instant now = clock.instant();
-        if (!now.isBefore(nextSweep)) {
-            buckets.values().removeIf(bucket -> !now.isBefore(bucket.until()));
-            nextSweep = now.plusSeconds(WINDOW_SECONDS);
+    synchronized void bootstrapCsrf(String peer) {
+        consume(csrfPeers, peer, 30);
+    }
+
+    private void consume(Map<String, Bucket> buckets, String key, int limit) {
+        Instant observed = clock.instant();
+        if (observed.isAfter(lastSeen)) {
+            lastSeen = observed;
+        }
+        Instant now = lastSeen;
+        // Fixed windows expire in insertion order. Updating a count keeps that order.
+        var entries = buckets.values().iterator();
+        while (entries.hasNext()) {
+            if (now.isBefore(entries.next().until())) {
+                break;
+            }
+            entries.remove();
         }
         Bucket previous = buckets.get(key);
         if (previous == null && buckets.size() >= MAX_KEYS) {
-            throw tooManyRequests();
+            throw tooManyRequests(now, buckets.values().iterator().next().until());
         }
-        if (previous == null || !now.isBefore(previous.until())) {
+        if (previous == null) {
             buckets.put(key, new Bucket(now.plusSeconds(WINDOW_SECONDS), 1));
         } else if (previous.attempts() >= limit) {
-            throw tooManyRequests();
+            throw tooManyRequests(now, previous.until());
         } else {
             buckets.put(key, new Bucket(previous.until(), previous.attempts() + 1));
         }
     }
 
-    private static AuthError tooManyRequests() {
-        return new AuthError(HttpStatus.TOO_MANY_REQUESTS, "RATE_LIMITED", "Too many requests. Try again shortly.");
+    private static AuthError tooManyRequests(Instant now, Instant until) {
+        Duration remaining = Duration.between(now, until);
+        return AuthError.rateLimited(remaining.getSeconds() + (remaining.getNano() == 0 ? 0 : 1));
     }
 
     private record Bucket(Instant until, int attempts) {

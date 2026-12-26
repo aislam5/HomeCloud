@@ -50,12 +50,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class DatabaseFoundationIT {
@@ -150,26 +152,38 @@ class DatabaseFoundationIT {
         mvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
         for (String endpoint : List.of("register", "login", "logout")) {
             mvc.perform(post("/api/v1/auth/" + endpoint).contentType("application/json").content(registration))
-                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"))
+                    .andExpect(result -> assertNull(result.getRequest().getSession(false)));
         }
 
         CsrfRequest initial = csrf(null);
+        assertEquals(60, initial.session().getMaxInactiveInterval());
         String oldSessionId = initial.session().getId();
         mvc.perform(authPost("register", initial, registration))
                 .andExpect(status().isCreated()).andExpect(jsonPath("$.username").value(username))
                 .andExpect(jsonPath("$.role").value("USER")).andExpect(jsonPath("$.passwordHash").doesNotExist());
         mvc.perform(authPost("register", initial, registration)).andExpect(status().isConflict());
+        mvc.perform(authPost("register", initial, registration(username, "other-" + username + "@example.invalid")))
+                .andExpect(status().isConflict());
+        mvc.perform(authPost("register", initial, registration("other-" + username,
+                username.toUpperCase(java.util.Locale.ROOT) + "@EXAMPLE.INVALID")))
+                .andExpect(status().isConflict());
         mvc.perform(authPost("register", initial, registration.replace("{", "{\"role\":\"ADMIN\",")))
                 .andExpect(status().isBadRequest());
         mvc.perform(authPost("register", initial, registration("!invalid", "bad-email")))
                 .andExpect(status().isBadRequest());
         mvc.perform(authPost("login", initial, login(username, "invalid-password")))
                 .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+        mvc.perform(authPost("login", initial, login("unknown-user", TEST_PASSWORD)))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+        mvc.perform(authPost("login", initial, login("!", TEST_PASSWORD)))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
 
         var signedIn = mvc.perform(authPost("login", initial, login)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.role").value("USER")).andReturn();
         MockHttpSession session = (MockHttpSession) signedIn.getRequest().getSession(false);
         assertNotEquals(oldSessionId, session.getId());
+        assertEquals(new MockHttpSession().getMaxInactiveInterval(), session.getMaxInactiveInterval());
         mvc.perform(get("/api/v1/auth/me").session(session)).andExpect(status().isOk())
                 .andExpect(jsonPath("$.email").value(username + "@example.invalid"));
         mvc.perform(authPost("logout", initial, "")).andExpect(status().isForbidden());
@@ -189,6 +203,26 @@ class DatabaseFoundationIT {
                 assertFalse(row.next());
             }
         }
+    }
+
+    @Test
+    void limitsNewAnonymousSessionsWithoutBlockingAnExistingSession() throws Exception {
+        var bootstrap = get("/api/v1/auth/csrf").with(request -> {
+            request.setRemoteAddr("192.0.2.4");
+            return request;
+        });
+        MockHttpSession existing = null;
+        for (int attempt = 0; attempt < 30; attempt++) {
+            existing = (MockHttpSession) mvc.perform(bootstrap).andExpect(status().isOk())
+                    .andReturn().getRequest().getSession(false);
+            assertEquals(60, existing.getMaxInactiveInterval());
+        }
+        mvc.perform(bootstrap).andExpect(status().isTooManyRequests())
+                .andExpect(header().exists("Retry-After"))
+                .andExpect(jsonPath("$.code").value("RATE_LIMITED"))
+                .andExpect(result -> assertNull(result.getRequest().getSession(false)));
+        mvc.perform(bootstrap.session(existing)).andExpect(status().isOk());
+        assertEquals(60, existing.getMaxInactiveInterval());
     }
 
     @Test
@@ -292,7 +326,7 @@ class DatabaseFoundationIT {
         var result = mvc.perform(request).andExpect(status().isOk()).andReturn();
         var body = new JsonMapper().readTree(result.getResponse().getContentAsString());
         return new CsrfRequest((MockHttpSession) result.getRequest().getSession(false),
-                body.get("headerName").asText(), body.get("token").asText());
+                body.get("headerName").asString(), body.get("token").asString());
     }
 
     private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authPost(String endpoint,

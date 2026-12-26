@@ -18,6 +18,6 @@ See the [native PostgreSQL setup](POSTGRESQL.md) for development provisioning an
 
 ## Authentication verification
 
-- `backend` — measured on a fresh disposable PostgreSQL 18.6 database, `./mvnw.cmd -B clean verify` passed 4 unit and MVC tests and 11 integration tests. The suite covers login, registration, concurrent duplicate registration, CSRF, deactivation, quota creation, and first-admin provisioning.
+- `backend` — after the review follow-up, `./mvnw.cmd -B verify` passed 6 unit and MVC tests and 12 integration tests on fresh disposable PostgreSQL 18.6. The suite covers the authentication lifecycle, concurrent duplicate registration, deactivation, quota creation, first-admin provisioning, CSRF session allocation, and rate limiting.
 - Windows HTTP smoke test — a local-dev session cookie was `HttpOnly` and `SameSite=Lax`. Login rotated the cookie and replaying the old cookie returned `401`. Logout rejected a stale CSRF token and returned `204` with a fresh one.
 - `frontend` — `npm.cmd test` passed all 14 tests. `npm.cmd run build` succeeded.

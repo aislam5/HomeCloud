@@ -29,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
 @RequestMapping("/api/v1/auth")
 class AuthController {
+    private static final int ANONYMOUS_IDLE_SECONDS = 60;
+    private static final String AUTHENTICATED_IDLE_ATTRIBUTE = AuthController.class.getName() + ".idleSeconds";
     private final AccountService accounts;
     private final AuthenticationManager authenticationManager;
     private final SessionAuthenticationStrategy sessions;
@@ -46,9 +48,20 @@ class AuthController {
     }
 
     @GetMapping("/csrf")
-    ResponseEntity<CsrfResponse> csrf(CsrfToken token) {
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .body(new CsrfResponse(token.getHeaderName(), token.getToken()));
+    ResponseEntity<CsrfResponse> csrf(CsrfToken token, HttpServletRequest request) {
+        boolean bootstrap = request.getSession(false) == null;
+        if (bootstrap) {
+            rateLimit.bootstrapCsrf(request.getRemoteAddr());
+        }
+        var body = new CsrfResponse(token.getHeaderName(), token.getToken());
+        if (bootstrap) {
+            var session = request.getSession(false);
+            int currentTimeout = session.getMaxInactiveInterval();
+            session.setAttribute(AUTHENTICATED_IDLE_ATTRIBUTE, currentTimeout);
+            session.setMaxInactiveInterval(currentTimeout <= 0
+                    ? ANONYMOUS_IDLE_SECONDS : Math.min(currentTimeout, ANONYMOUS_IDLE_SECONDS));
+        }
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 
     @PostMapping(path = "/register", consumes = MediaType.APPLICATION_JSON_VALUE)
@@ -69,10 +82,15 @@ class AuthController {
         } catch (AuthError failure) {
             throw new BadCredentialsException("Invalid username or password.");
         }
-        rateLimit.loginAccount(username);
+        rateLimit.loginAccount(request.getRemoteAddr(), username);
         Authentication authentication = authenticationManager.authenticate(
                 UsernamePasswordAuthenticationToken.unauthenticated(username, password));
         sessions.onAuthentication(authentication, request, response);
+        var session = request.getSession(false);
+        if (session != null && session.getAttribute(AUTHENTICATED_IDLE_ATTRIBUTE) instanceof Integer idleSeconds) {
+            session.setMaxInactiveInterval(idleSeconds);
+            session.removeAttribute(AUTHENTICATED_IDLE_ATTRIBUTE);
+        }
         var context = SecurityContextHolder.createEmptyContext();
         context.setAuthentication(authentication);
         SecurityContextHolder.setContext(context);

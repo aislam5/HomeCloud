@@ -12,7 +12,8 @@ import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 
 @Service
 @ConditionalOnWebApplication(type = ConditionalOnWebApplication.Type.SERVLET)
@@ -23,21 +24,24 @@ class AccountService {
     private final StorageQuotaRepository quotas;
     private final PasswordEncoder passwords;
     private final EntityManager entityManager;
+    private final TransactionTemplate transactions;
     private final String unknownAccountHash;
 
     AccountService(UserAccountRepository users, StorageQuotaRepository quotas, PasswordEncoder passwords,
-            EntityManager entityManager) {
+            EntityManager entityManager, PlatformTransactionManager transactionManager) {
         this.users = users;
         this.quotas = quotas;
         this.passwords = passwords;
         this.entityManager = entityManager;
+        this.transactions = new TransactionTemplate(transactionManager);
         this.unknownAccountHash = passwords.encode(UUID.randomUUID().toString());
     }
 
-    @Transactional
-    AccountPrincipal register(String username, String email, String password) {
-        return create(AccountInput.username(username), AccountInput.email(email), AccountInput.password(password),
-                UserAccount.Role.USER);
+    AccountPrincipal register(String rawUsername, String rawEmail, String password) {
+        String username = AccountInput.username(rawUsername);
+        String email = AccountInput.email(rawEmail);
+        String passwordHash = passwords.encode(AccountInput.password(password));
+        return transactions.execute(status -> create(username, email, passwordHash, UserAccount.Role.USER));
     }
 
     AccountPrincipal authenticate(String username, String password) {
@@ -54,12 +58,14 @@ class AccountService {
         return users.findById(id).filter(UserAccount::isActive).map(AccountPrincipal::from);
     }
 
-    @Transactional
     void provisionAdmin(String rawUsername, String rawEmail, String rawPassword) {
         String username = AccountInput.username(rawUsername);
         String email = AccountInput.email(rawEmail);
-        String password = AccountInput.password(rawPassword);
+        String passwordHash = passwords.encode(AccountInput.password(rawPassword));
+        transactions.executeWithoutResult(status -> createFirstAdmin(username, email, passwordHash));
+    }
 
+    private void createFirstAdmin(String username, String email, String passwordHash) {
         // Serialize provisioning and exclude account inserts while checking the first-admin invariant.
         entityManager.createNativeQuery("LOCK TABLE users IN SHARE ROW EXCLUSIVE MODE").executeUpdate();
         Optional<UserAccount> existing = users.findByUsername(username);
@@ -70,13 +76,13 @@ class AccountService {
         if (existing.isPresent() || users.existsByEmail(email) || users.existsByRole(UserAccount.Role.ADMIN)) {
             throw new IllegalStateException("Initial admin configuration conflicts with an existing account.");
         }
-        create(username, email, password, UserAccount.Role.ADMIN);
+        create(username, email, passwordHash, UserAccount.Role.ADMIN);
     }
 
-    private AccountPrincipal create(String username, String email, String password, UserAccount.Role role) {
+    private AccountPrincipal create(String username, String email, String passwordHash, UserAccount.Role role) {
         UUID id = UUID.randomUUID();
         Instant now = Instant.now();
-        UserAccount account = new UserAccount(id, username, email, passwords.encode(password), role, true, now, now);
+        UserAccount account = new UserAccount(id, username, email, passwordHash, role, true, now, now);
         users.saveAndFlush(account);
         quotas.save(new StorageQuota(UUID.randomUUID(), id, DEFAULT_QUOTA_BYTES, now));
         return AccountPrincipal.from(account);

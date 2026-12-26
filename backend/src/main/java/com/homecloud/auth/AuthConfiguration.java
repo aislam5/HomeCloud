@@ -31,6 +31,7 @@ import org.springframework.security.web.authentication.session.CompositeSessionA
 import org.springframework.security.web.authentication.session.SessionAuthenticationStrategy;
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
+import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -86,6 +87,7 @@ class AuthConfiguration {
                         .requestMatchers(HttpMethod.GET, "/api/v1/auth/me").authenticated()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/logout").authenticated()
                         .anyRequest().denyAll())
+                .addFilterBefore(new SessionlessCsrfFilter(), CsrfFilter.class)
                 .addFilterBefore(new ActiveAccountFilter(accounts), AnonymousAuthenticationFilter.class)
                 .build();
     }
@@ -108,6 +110,18 @@ class AuthConfiguration {
     private static Authentication authentication(AccountPrincipal account) {
         return UsernamePasswordAuthenticationToken.authenticated(account, null,
                 List.of(new SimpleGrantedAuthority("ROLE_" + account.role().name())));
+    }
+
+    private static final class SessionlessCsrfFilter extends OncePerRequestFilter {
+        @Override
+        protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+                throws ServletException, IOException {
+            if (CsrfFilter.DEFAULT_CSRF_MATCHER.matches(request) && request.getSession(false) == null) {
+                AuthResponses.writeForbidden(response);
+                return;
+            }
+            chain.doFilter(request, response);
+        }
     }
 
     private static final class ActiveAccountFilter extends OncePerRequestFilter {

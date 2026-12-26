@@ -45,7 +45,11 @@ The auth routes and HTTP health check are implemented. The other routes describe
 
 Passwords are accepted as supplied with at least 12 Unicode code points and at most 72 UTF-8 bytes. Usernames and email addresses are stripped and lowercased with a locale-independent policy. Usernames use 3 to 50 ASCII letters, digits, dots, underscores, or hyphens and start with a letter or digit. Email addresses use conventional ASCII syntax with a maximum of 255 characters.
 
-Requests with unknown fields, including a supplied registration role, receive `400`. Duplicate username or email receives `409`. Invalid login credentials receive the same `401` response for unknown, inactive, or mismatched accounts. Invalid CSRF receives `403`. A rate-limited request receives `429` with `Retry-After`. Every processed login consumes a direct-peer attempt, and a validly formatted login also consumes a canonical-username attempt. The limits per 60-second window are 30 logins per peer, 10 per username, and 10 registrations per peer. The buckets are in memory and reset on restart. Behind a reverse proxy, clients may share a bucket based on the address of the proxy until trusted forwarding is configured.
+Requests with unknown fields, including a supplied registration role, receive `400`. Duplicate username or email receives `409`. Invalid login credentials receive the same `401` response for unknown, inactive, or mismatched accounts. An unsafe request needs a valid session and CSRF token. Rejected requests without a session return `403` without creating one.
+
+A CSRF session opened before login expires after at most 60 seconds of inactivity. Fetch a fresh token if it expires before submitting the form. Login restores the configured authenticated session timeout, which defaults to 30 minutes. Refreshing a token in an existing session uses no new-session allowance.
+
+Per 60-second window, each connected peer can start 30 CSRF sessions, submit 30 processed logins, and submit 10 registrations. A validly formatted login also counts toward 10 attempts for its peer and canonical username pair and 100 attempts for that username across peers. A limited request receives `429` with `Retry-After`. The buckets are in memory and reset on restart. Behind a reverse proxy, clients may share a bucket based on the address of the proxy until trusted forwarding is configured.
 
 ## Request/response shapes
 - Registration, login, session and CSRF request shapes are described above.

@@ -9,6 +9,7 @@ PostgreSQL; Flyway versioned migrations; UUID primary keys; TIMESTAMPTZ timestam
 | files | id UUID PK, owner_id UUID FK users, folder_id UUID nullable FK folders, name VARCHAR(255), storage_key VARCHAR(255) unique, mime_type VARCHAR(255), size_bytes BIGINT >=0, created_at, updated_at |
 | storage_quotas | id UUID PK, user_id UUID unique FK users, limit_bytes BIGINT >=0, updated_at |
 | activity_logs | id UUID PK, user_id UUID FK users, action VARCHAR(50), resource_type VARCHAR(30), resource_id UUID nullable, details JSONB nullable, created_at |
+| upload_reservations | storage_id UUID PK, owner_id UUID FK users, reserved_bytes BIGINT >=0, cleanup_requested BOOLEAN, created_at, retry_after |
 
 Root files/folders use NULL folder_id/parent_id. Folder parents must share the owner's ID. Files and folders may not be moved to another user's folder. Self-referencing folder hierarchy must be acyclic; concurrent moves must not introduce cycles. Prefer composite foreign keys for owner consistency and service validation as needed.
 
@@ -18,9 +19,9 @@ The foundation compares canonical account identifiers exactly using PostgreSQL's
 
 V2 rejects names made entirely of Unicode whitespace and names containing explicit Unicode bidirectional control characters. Ordinary right-to-left text and internal spaces are valid. V2 uses `C` collation for storage keys and rejects blank MIME values and values containing a carriage return or line feed. When download is implemented, parse and validate the media type before using it as a response header, with `application/octet-stream` as the fallback. The database check alone does not establish that a value is a valid media type.
 
-The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. Folder writes use the owner-row lock protocol in the [storage and recovery ADR](adr/0001-storage-consistency.md) to check cross-type names and multi-folder cycles. Future file writers must acquire the same lock before checking or claiming a directory name.
+The initial migration covers same-owner references, per-type uniqueness including root, and direct self-parent rejection. Folder writes and upload transactions use the owner-row lock protocol in the [storage and recovery ADR](adr/0001-storage-consistency.md) for cross-type names. Folder moves also check multi-folder cycles under this lock.
 
-Quota usage is the sum of committed size_bytes per owner; account for in-flight reservations atomically. Exact auxiliary tables/fields for crash recovery and concurrent quota reservations are intentionally left to the implementation design issue, not silently omitted.
+Quota admission adds committed file sizes and the owner's outstanding byte reservations under the owner and quota row locks. V3 indexes reservations by owner for admission and by retry time for reconciliation. Finalization replaces the reservation with file metadata and an upload activity row in one transaction. Cleanup releases the reservation after removing both possible disk objects.
 
 Indexes: files(owner_id, folder_id), folders(owner_id, parent_id), activity_logs(user_id, created_at); unique constraints on account identifiers, storage keys and per-user quotas. Use FK restrict for non-empty folders; no destructive cascading through user data. Log deletion without a FK on historical resource_id. Account deletion is out of scope.
 

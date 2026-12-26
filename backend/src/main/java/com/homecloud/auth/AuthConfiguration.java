@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.time.Clock;
 import java.util.List;
+import java.util.function.Supplier;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication;
 import org.springframework.context.annotation.Bean;
@@ -32,7 +33,10 @@ import org.springframework.security.web.authentication.session.SessionAuthentica
 import org.springframework.security.web.context.HttpSessionSecurityContextRepository;
 import org.springframework.security.web.csrf.CsrfAuthenticationStrategy;
 import org.springframework.security.web.csrf.CsrfFilter;
+import org.springframework.security.web.csrf.CsrfToken;
+import org.springframework.security.web.csrf.CsrfTokenRequestHandler;
 import org.springframework.security.web.csrf.HttpSessionCsrfTokenRepository;
+import org.springframework.security.web.csrf.XorCsrfTokenRequestAttributeHandler;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 @Configuration(proxyBeanMethods = false)
@@ -73,7 +77,8 @@ class AuthConfiguration {
     SecurityFilterChain authFilterChain(HttpSecurity http, AccountService accounts,
             HttpSessionCsrfTokenRepository csrfTokens, HttpSessionSecurityContextRepository securityContexts)
             throws Exception {
-        return http.csrf(csrf -> csrf.csrfTokenRepository(csrfTokens))
+        return http.csrf(csrf -> csrf.csrfTokenRepository(csrfTokens)
+                        .csrfTokenRequestHandler(new UploadCsrfHandler()))
                 .securityContext(context -> context.securityContextRepository(securityContexts))
                 .requestCache(AbstractHttpConfigurer::disable)
                 .logout(AbstractHttpConfigurer::disable)
@@ -91,10 +96,32 @@ class AuthConfiguration {
                         .requestMatchers(HttpMethod.POST, "/api/v1/folders").authenticated()
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/folders/{id}").authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/folders/{id}").authenticated()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/files").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/files/{id}/download").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(new SessionlessCsrfFilter(), CsrfFilter.class)
                 .addFilterBefore(new ActiveAccountFilter(accounts), AnonymousAuthenticationFilter.class)
                 .build();
+    }
+
+    private static final class UploadCsrfHandler implements CsrfTokenRequestHandler {
+        private final XorCsrfTokenRequestAttributeHandler delegate = new XorCsrfTokenRequestAttributeHandler();
+
+        @Override
+        public void handle(HttpServletRequest request, HttpServletResponse response, Supplier<CsrfToken> token) {
+            delegate.handle(request, response, token);
+        }
+
+        @Override
+        public String resolveCsrfTokenValue(HttpServletRequest request, CsrfToken token) {
+            // Do not ask the servlet container to parse upload parameters while checking CSRF.
+            if (request.getMethod().equals("POST")
+                    && request.getRequestURI().equals(request.getContextPath() + "/api/v1/files")
+                    && request.getHeader(token.getHeaderName()) == null) {
+                return null;
+            }
+            return delegate.resolveCsrfTokenValue(request, token);
+        }
     }
 
     @Bean

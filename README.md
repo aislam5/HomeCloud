@@ -47,6 +47,14 @@ Stop Spring Boot with Ctrl+C and reload the frontend. It should show **Backend u
 
 Both servers bind to loopback. If port 8080 is occupied, set `$env:SERVER_PORT = '8081'` in the backend window before starting Spring Boot and `$env:HOMECLOUD_API_TARGET = 'http://127.0.0.1:8081'` in the frontend window before starting Vite. If port 5173 is occupied, use `npm.cmd run dev -- --port 5174` and open the corresponding URL.
 
+## File storage
+
+Use the authenticated HTTP API to upload and download files. The backend defaults to a `storage` directory relative to its working directory. Set `HOMECLOUD_STORAGE_ROOT` to a dedicated private directory outside the frontend build and any served document roots. Restrict it to the backend service account and use the same location across restarts. Keep each database paired with its own storage directory.
+
+`HOMECLOUD_MAX_UPLOAD_BYTES` defaults to 1,000,000,000 bytes. `HOMECLOUD_DISK_RESERVE_BYTES` defaults to 67,108,864 bytes of free space on the storage volume. Use a volume that supports file locking and atomic rename. [File API contract](docs/API.md#file-uploads-and-downloads)
+
+Before accepting uploads, the provider restricts the configured storage directory to its filesystem owner. POSIX directories use `0700` and new upload files use `0600`. Windows uses an owner-only ACL. Choose a dedicated directory owned by the backend service account. A filesystem that cannot enforce these permissions causes uploads to fail.
+
 ## Build and test
 
 Run `.\mvnw.cmd test` from `backend\` for database-independent backend tests. For full verification, [start a disposable test cluster and set the test connection variables](docs/POSTGRESQL.md), then run `.\mvnw.cmd verify` from `backend\` to run both suites and package the application. With the frontend dependencies installed, run `npm.cmd test` and `npm.cmd run build` from `frontend\` to run tests, type-check and bundle the frontend.

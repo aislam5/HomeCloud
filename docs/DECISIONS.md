@@ -9,7 +9,6 @@ Accepted direction:
 - REST API and server-side sessions.
 
 Recommended defaults pending implementation review:
-- 1 GB single-file limit; confirm byte units in the file storage feature.
 - Reject non-empty folder deletion.
 - Configure production same-origin routing for private HTTPS deployment.
 
@@ -29,6 +28,6 @@ Approved bootstrap decisions:
 - Bind both development servers to loopback and use the Vite proxy to keep browser API requests same-origin. The bootstrap health endpoint reports HTTP application liveness.
 - Provision isolated development and test PostgreSQL in issue 2. The bootstrap builds and runs without a database.
 
-Deferred: storage recovery/reservations implementation, exact migration constraints for cross-type names/cycles, production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
+Deferred: file deletion recovery, production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
 
-- [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md) records the proposed runtime protocol for the folder and file issues.
+- The upload limit defaults to 1 decimal GB. The multipart destination precedes the file so the server can reserve quota before streaming. [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md)

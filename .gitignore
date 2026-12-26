@@ -9,6 +9,7 @@ target/
 .vscode/
 storage/
 !/backend/src/main/java/com/homecloud/storage/
+!/backend/src/test/java/com/homecloud/storage/
 data/
 uploads/
 *.dump

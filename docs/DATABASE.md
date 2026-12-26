@@ -10,6 +10,7 @@ PostgreSQL; Flyway versioned migrations; UUID primary keys; TIMESTAMPTZ timestam
 | storage_quotas | id UUID PK, user_id UUID unique FK users, limit_bytes BIGINT >=0, updated_at |
 | activity_logs | id UUID PK, user_id UUID FK users, action VARCHAR(50), resource_type VARCHAR(30), resource_id UUID nullable, details JSONB nullable, created_at |
 | upload_reservations | storage_id UUID PK, owner_id UUID FK users, reserved_bytes BIGINT >=0, cleanup_requested BOOLEAN, created_at, retry_after |
+| file_deletions | file_id UUID PK, owner_id UUID, retry_after TIMESTAMPTZ. Composite owner/file reference to files. |
 
 Root files/folders use NULL folder_id/parent_id. Folder parents must share the owner's ID. Files and folders may not be moved to another user's folder. Self-referencing folder hierarchy must be acyclic; concurrent moves must not introduce cycles. Prefer composite foreign keys for owner consistency and service validation as needed.
 
@@ -30,3 +31,5 @@ The directory uniqueness constraints provide indexes with the `(owner_id, folder
 When implementing activity pagination, check the query plan for `ORDER BY created_at DESC, id DESC` against representative per-user histories. The existing index supplies the timestamp ordering. If sorting timestamp ties is costly, consider extending the index to `(user_id, created_at, id)` in a migration for that feature.
 
 Use migrations to define constraints. Hibernate schema validation, not automatic schema modification in deployment.
+
+V4 records pending file deletions. The file row retains its name, parent reference, and quota usage until disk removal succeeds. Read queries exclude rows with a deletion intent. Finalization removes the intent and file and appends activity in one owner-locked transaction. The due-time index supports bounded recovery batches.

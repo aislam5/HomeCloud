@@ -4,6 +4,7 @@ import com.homecloud.HomeCloudApplication;
 import com.homecloud.activity.ActivityLog;
 import com.homecloud.files.StoredFile;
 import com.homecloud.files.UploadRecovery;
+import com.homecloud.files.DeleteRecovery;
 import com.homecloud.folders.Folder;
 import com.homecloud.storage.StorageQuota;
 import com.homecloud.storage.UploadStorage;
@@ -79,6 +80,8 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class DatabaseFoundationIT {
+    private static final java.util.concurrent.atomic.AtomicInteger TEST_PEER =
+            new java.util.concurrent.atomic.AtomicInteger();
     private static final String TEST_ROLE = "homecloud_test";
     private static ConfigurableApplicationContext application;
     private static DataSource dataSource;
@@ -350,7 +353,10 @@ class DatabaseFoundationIT {
     }
 
     private static CsrfRequest csrf(MockHttpSession session) throws Exception {
-        var request = get("/api/v1/auth/csrf");
+        var request = get("/api/v1/auth/csrf").with(input -> {
+            input.setRemoteAddr("198.18.0." + TEST_PEER.incrementAndGet());
+            return input;
+        });
         if (session != null) {
             request.session(session);
         }
@@ -518,7 +524,7 @@ class DatabaseFoundationIT {
 
     private static FolderClient folderClient() throws Exception {
         String username = "folder-" + UUID.randomUUID();
-        String peer = "192.0.2.31";
+        String peer = "198.19.0." + TEST_PEER.incrementAndGet();
         CsrfRequest preLogin = csrf(null);
         var registration = mvc.perform(authPost("register", preLogin,
                 registration(username, username + "@example.invalid")).with(request -> {
@@ -793,6 +799,222 @@ class DatabaseFoundationIT {
         recovery.reconcile();
         assertNoUploadReservations(owner.owner());
         assertFalse(Files.exists(blockedObject));
+    }
+
+    @Test
+    void fileMetadataSupportsPaginationRenameMoveAndOwnerIsolation() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID folder = createFolder(owner, "destination", null);
+        UUID foreign = createFolder(other, "foreign", null);
+        byte[] bytes = {7, 0, 9};
+        UUID file = createFile(owner, "z.dat", bytes, null);
+        createFile(owner, "a.dat", bytes, null);
+        String path = "/api/v1/files/" + file;
+        mvc.perform(get("/api/v1/files").session(owner.csrf().session()).param("size", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(2))
+                .andExpect(jsonPath("$.items[0].name").value("a.dat"));
+        mvc.perform(get("/api/v1/files").session(owner.csrf().session()).param("size", "1").param("page", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(file.toString()));
+        mvc.perform(get(path).session(owner.csrf().session())).andExpect(status().isOk())
+                .andExpect(jsonPath("$.storageKey").doesNotExist());
+        mvc.perform(get(path)).andExpect(status().isUnauthorized());
+        mvc.perform(get(path).session(other.csrf().session())).andExpect(status().isNotFound());
+        mvc.perform(folderWrite(patch(path), other, "{\"name\":\"stolen.dat\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(delete(path).session(owner.csrf().session())).andExpect(status().isForbidden());
+        mvc.perform(patch(path).session(owner.csrf().session()).contentType("application/json")
+                .content("{\"name\":\"new.dat\"}")).andExpect(status().isForbidden());
+        mvc.perform(folderWrite(patch(path), owner, "{\"folderId\":\"" + foreign + "\"}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(folderWrite(patch(path), owner, "{\"name\":\"renamed.dat\",\"folderId\":\"" + folder + "\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.folderId").value(folder.toString()));
+        mvc.perform(get("/api/v1/files").session(owner.csrf().session()).param("folderId", folder.toString()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].name").value("renamed.dat"));
+        mvc.perform(folderWrite(patch(path), owner, "{\"folderId\":null}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("renamed.dat"))
+                .andExpect(jsonPath("$.folderId").isEmpty());
+        assertArrayEquals(bytes, mvc.perform(get(path + "/download").session(owner.csrf().session()))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsByteArray());
+        createFolder(owner, "blocked", null);
+        for (String body : List.of("{}", "{\"unknown\":true}", "{\"name\":null}", "{\"name\":\"../bad\"}",
+                "{\"folderId\":123}")) {
+            mvc.perform(folderWrite(patch(path), owner, body)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(folderWrite(patch(path), owner, "{\"name\":\"blocked\"}"))
+                .andExpect(status().isConflict());
+        mvc.perform(folderWrite(patch(path), owner, "{\"name\":\"a.dat\"}"))
+                .andExpect(status().isConflict());
+        for (String query : List.of("page=-1", "size=0", "size=101", "folderId=invalid")) {
+            mvc.perform(get("/api/v1/files?" + query).session(owner.csrf().session()))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    @Test
+    void concurrentFileMovesClaimOnlyOneDestinationName() throws Exception {
+        FolderClient owner = folderClient();
+        UUID left = createFolder(owner, "left", null);
+        UUID right = createFolder(owner, "right", null);
+        UUID first = createFile(owner, "same.dat", new byte[] {1}, left);
+        UUID second = createFile(owner, "same.dat", new byte[] {2}, right);
+        var workers = Executors.newFixedThreadPool(2);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try {
+            Future<Integer> a = workers.submit(() -> moveFileToRoot(owner, first, ready, start));
+            Future<Integer> b = workers.submit(() -> moveFileToRoot(owner, second, ready, start));
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            assertEquals(List.of(200, 409), List.of(a.get(10, TimeUnit.SECONDS), b.get(10, TimeUnit.SECONDS))
+                    .stream().sorted().toList());
+        } finally {
+            start.countDown();
+            workers.shutdownNow();
+        }
+    }
+
+    private static int moveFileToRoot(FolderClient owner, UUID file, CountDownLatch ready, CountDownLatch start)
+            throws Exception {
+        ready.countDown();
+        assertTrue(start.await(5, TimeUnit.SECONDS));
+        return mvc.perform(folderWrite(patch("/api/v1/files/" + file), owner, "{\"folderId\":null}"))
+                .andReturn().getResponse().getStatus();
+    }
+
+    @Test
+    void pendingDeletionHidesFileAndRetainsNameAndQuotaUntilRecovery() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID folder = createFolder(owner, "parent", null);
+        UUID file = createFile(owner, "pending.dat", new byte[] {1, 2, 3}, folder);
+        UUID key = storageKey(file);
+        String path = "/api/v1/files/" + file;
+        mvc.perform(folderWrite(delete(path), other, "")).andExpect(status().isNotFound());
+        UploadStorage storage = application.getBean(UploadStorage.class);
+        try (var lease = storage.tryLock(key).orElseThrow()) {
+            mvc.perform(folderWrite(delete(path), owner, "")).andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.code").value("DELETE_PENDING"));
+            mvc.perform(get(path).session(owner.csrf().session())).andExpect(status().isNotFound());
+            mvc.perform(get(path + "/download").session(owner.csrf().session())).andExpect(status().isNotFound());
+            mvc.perform(get("/api/v1/files").param("folderId", folder.toString()).session(owner.csrf().session()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(0));
+            mvc.perform(get("/api/v1/folders/" + folder + "/contents").session(owner.csrf().session()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(0));
+            mvc.perform(folderWrite(patch(path), owner, "{\"name\":\"other.dat\"}"))
+                    .andExpect(status().isNotFound());
+            mvc.perform(fileUpload(owner, "pending.dat", new byte[] {4}, folder, false))
+                    .andExpect(status().isConflict());
+            assertEquals(3, fileUsage(owner.owner()));
+            mvc.perform(folderWrite(delete("/api/v1/folders/" + folder), owner, ""))
+                    .andExpect(status().isConflict());
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE file_deletions SET retry_after = now() WHERE file_id = ?", file);
+        }
+        var recovery = application.getBean(DeleteRecovery.class);
+        recovery.reconcile();
+        recovery.reconcile();
+        assertEquals(0, fileUsage(owner.owner()));
+        assertThrows(IOException.class, () -> storage.open(key));
+        try (Connection connection = dataSource.getConnection();
+                var query = connection.prepareStatement("SELECT count(*) FROM activity_logs WHERE resource_id = ? AND action = 'FILE_DELETED'")) {
+            query.setObject(1, file);
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(1, result.getInt(1));
+            }
+        }
+        mvc.perform(folderWrite(delete(path), owner, "")).andExpect(status().isNotFound());
+        createFile(owner, "pending.dat", new byte[] {4}, folder);
+    }
+
+    @Test
+    void deletesFilesWhosePhysicalObjectIsAlreadyMissing() throws Exception {
+        FolderClient owner = folderClient();
+        UUID file = createFile(owner, "gone.dat", new byte[] {9}, null);
+        application.getBean(UploadStorage.class).discard(storageKey(file));
+        mvc.perform(folderWrite(delete("/api/v1/files/" + file), owner, "")).andExpect(status().isNoContent());
+        assertEquals(0, fileUsage(owner.owner()));
+    }
+
+    @Test
+    void deletionHandlesAnOpenReaderOnTheNativeFilesystem() throws Exception {
+        FolderClient owner = folderClient();
+        UUID file = createFile(owner, "open.dat", new byte[] {1, 2, 3}, null);
+        UploadStorage storage = application.getBean(UploadStorage.class);
+        try (var reader = storage.open(storageKey(file))) {
+            assertEquals(1, reader.read());
+            int status = mvc.perform(folderWrite(delete("/api/v1/files/" + file), owner, ""))
+                    .andReturn().getResponse().getStatus();
+            assertTrue(status == 204 || status == 503, "Native sharing rules determine when removal can finish");
+            mvc.perform(get("/api/v1/files/" + file).session(owner.csrf().session())).andExpect(status().isNotFound());
+        }
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE file_deletions SET retry_after = now() WHERE file_id = ?", file);
+        }
+        application.getBean(DeleteRecovery.class).reconcile();
+        assertEquals(0, fileUsage(owner.owner()));
+    }
+
+    @Test
+    void deletionIntentMustBelongToTheFileOwner() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID file = createFile(owner, "owned.dat", new byte[] {1}, null);
+        try (Connection connection = dataSource.getConnection()) {
+            assertSqlState("23503", () -> execute(connection,
+                    "INSERT INTO file_deletions (file_id, owner_id) VALUES (?, ?)", file, other.owner()));
+        }
+        mvc.perform(get("/api/v1/files/" + file).session(owner.csrf().session())).andExpect(status().isOk());
+    }
+
+    @Test
+    void deletionRetriesAfterPhysicalRemovalFailure() throws Exception {
+        FolderClient owner = folderClient();
+        UUID file = createFile(owner, "retry.dat", new byte[] {9}, null);
+        UUID key = storageKey(file);
+        application.getBean(UploadStorage.class).discard(key);
+        Path object = Files.createDirectory(testStorage.resolve("object-" + key));
+        Path blocker = Files.createFile(object.resolve("blocker"));
+        mvc.perform(folderWrite(delete("/api/v1/files/" + file), owner, ""))
+                .andExpect(status().isServiceUnavailable());
+        assertEquals(1, fileUsage(owner.owner()));
+        Files.delete(blocker);
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE file_deletions SET retry_after = now() WHERE file_id = ?", file);
+        }
+        application.getBean(DeleteRecovery.class).reconcile();
+        assertEquals(0, fileUsage(owner.owner()));
+        assertFalse(Files.exists(object));
+    }
+
+    private static UUID createFile(FolderClient owner, String name, byte[] bytes, UUID folder) throws Exception {
+        var result = mvc.perform(fileUpload(owner, name, bytes, folder, false)).andExpect(status().isCreated())
+                .andReturn().getResponse();
+        return UUID.fromString(new JsonMapper().readTree(result.getContentAsString()).get("id").asString());
+    }
+
+    private static UUID storageKey(UUID file) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+                var query = connection.prepareStatement("SELECT storage_key FROM files WHERE id = ?")) {
+            query.setObject(1, file);
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                return UUID.fromString(result.getString(1));
+            }
+        }
+    }
+
+    private static long fileUsage(UUID owner) throws SQLException {
+        try (Connection connection = dataSource.getConnection();
+                var query = connection.prepareStatement("SELECT COALESCE(sum(size_bytes),0) FROM files WHERE owner_id = ?")) {
+            query.setObject(1, owner);
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                return result.getLong(1);
+            }
+        }
     }
 
     private static int uploadAfterSignal(FolderClient owner, String name, CountDownLatch ready, CountDownLatch start)
@@ -1102,7 +1324,7 @@ class DatabaseFoundationIT {
                 assertTrue(result.getBoolean("success"));
                 versions.add(result.getString("version"));
             }
-            assertEquals(List.of("1", "2", "3"), versions);
+            assertEquals(List.of("1", "2", "3", "4"), versions);
         }
     }
 

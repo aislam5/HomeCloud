@@ -1,6 +1,6 @@
 # Storage consistency, quota reservations, and recovery
 
-Status: Folder writes, upload/download, quota reservation, and upload recovery are implemented. File deletion and administrative quota changes remain planned.
+Status: Folder writes, file metadata operations, upload/download, quota reservation, and upload and deletion recovery are implemented. Administrative quota changes remain planned.
 
 ## Directory writes
 
@@ -22,8 +22,10 @@ If an upload dies before its database commit, recovery checks for a reservation 
 
 ## Deletion
 
+V4 stores each intent in `file_deletions`. The API commits it under the owner lock, then tries the storage key's filesystem lease outside a database transaction. Under the lease, it rechecks the durable intent before idempotent physical cleanup. Finalization takes the owner lock again, verifies the intent, removes both rows, and records `FILE_DELETED` atomically. A busy lease or I/O failure returns `503 DELETE_PENDING` and schedules another attempt after one minute. Each scheduled batch processes up to 64 due intents. Recovery covers process interruptions. Host power-loss durability remains unverified.
+
 Commit a delete intent before deleting the object. Once the intent commits, hide the file from listing and new downloads, and keep its metadata, name and quota usage until physical deletion completes. Retry deletion by operation ID. Treat a missing object as successful physical removal once the same durable intent has been confirmed. If an open reader prevents deletion on Windows, retain the intent and try again. After physical removal, finalize in a short transaction by removing metadata and recording activity atomically. Reconciliation resumes either pending step on restart.
 
 A write that tries to reuse the name while deletion is pending returns 409 Conflict. The caller can retry after physical deletion and metadata finalization release the name. A download may authorize against active metadata just before deletion starts. If opening its stream reports a missing file, recheck metadata for that owner before committing the response. Return 404 if the row is gone or deletion is pending. If the row is still active, report an internal storage inconsistency through the generic server error response.
 
-Upload verification exercises quota and directory races, a simulated interruption before and after promotion, retry after cleanup failure, an active writer during reconciliation, and capacity rejection by the provider. File deletion and administrative quota changes need their own concurrent and failure-path verification when implemented, including open downloads on Windows.
+Upload verification exercises quota and directory races, a simulated interruption before and after promotion, retry after cleanup failure, an active writer during reconciliation, and capacity rejection by the provider. Deletion tests exercise busy leases, missing objects, physical removal failures, retained name and quota, and recovery. Administrative quota changes need concurrent verification when implemented.

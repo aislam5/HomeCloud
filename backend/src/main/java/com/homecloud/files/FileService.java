@@ -106,6 +106,9 @@ class FileService {
             }
             return new Download(file.response(), storage.open(storageId));
         } catch (IllegalArgumentException | IOException failure) {
+            if (files.find(owner, id).isEmpty()) {
+                throw new FileError(HttpStatus.NOT_FOUND, "FILE_NOT_FOUND", "File not found.");
+            }
             LOG.warn("A committed file could not be opened ({})", failure.getClass().getSimpleName());
             throw FileError.storageUnavailable();
         }

@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage folders and upload and download files through the API. The login and file browser screens, file listing, rename, move, and deletion are later milestones.
+The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage folders and upload, list, read, rename, move, download, and delete files through the API. The login and file browser screens are later milestones.
 
 ```mermaid
 flowchart LR
@@ -187,6 +187,27 @@ An authenticated account can upload to its root or to one of its folders, then d
 **Try tracing a failure.** Start an upload to a test folder, then create a folder with the same name while the transfer is still running. The upload should return `409 NAME_TAKEN`. Follow the reservation and both possible disk objects through cleanup. [File API contract](API.md#file-uploads-and-downloads)
 
 ## Updating this notebook
+
+### 6. File metadata and lifecycle
+
+The API now supports paginated file lists, metadata lookup, rename, move, and permanent deletion. Metadata operations reuse the owner lock and exact directory naming rules. A rename or move updates metadata while preserving the opaque storage key and bytes. Empty patches and invalid fields receive `400`, foreign resources receive `404`, and conflicting directory names receive `409`. [Issue #11](https://github.com/aislam5/HomeCloud/issues/11)
+
+| Files | Purpose |
+| --- | --- |
+| `FileMetadataController.java`, `FileMetadataService.java`, `FileMetadataRepository.java` | Parse metadata requests, distinguish an omitted folder from explicit root, return a consistent paginated snapshot, and perform owner-locked writes with activity. |
+| `DeleteRepository.java`, `DeleteService.java`, `DeleteRecovery.java`, `V4__file_deletion_intents.sql` | Persist owner-consistent deletion intents, coordinate physical removal through a filesystem lease, and retry failed work without releasing names or quota early. |
+| `FileController.java`, `AuthConfiguration.java`, `FileResponses.java` | Expose DELETE and the metadata routes with session and CSRF protection and shared JSON errors. |
+| `FileRepository.java`, `FileService.java`, `FolderRepository.java` | Hide pending files from downloads and folder contents. Recheck metadata after a failed open so a concurrent deletion can return `404`. Existing name and quota queries continue counting pending files. |
+| `DatabaseFoundationIT.java` | Verify lifecycle behavior, access denial, validation, concurrent name claims, busy storage leases, missing objects, failed removal and recovery, and the owner-consistency database constraint. Each fixture account uses an independent test peer to avoid sharing authentication limits. |
+| `API.md`, `DATABASE.md`, `ARCHITECTURE.md`, `DECISIONS.md`, storage ADR, `PROJECT_STATUS.md`, this notebook | Record the implemented endpoints, durable deletion flow, and verification. |
+
+The DELETE request first commits intent under the owner lock. New reads immediately hide that file, while its database row reserves the name and quota. Outside the transaction, deletion acquires the storage lease and confirms the durable intent before removing bytes. A short final transaction removes metadata and records activity together. A failed disk operation returns `503 DELETE_PENDING` and recovery retries after a minute. Repeating physical cleanup is safe when an earlier attempt removed the bytes before the process stopped.
+
+This follows the existing storage ADR. The owner lock prevents metadata changes while intent is recorded. The filesystem lease coordinates concurrent delete requests and recovery. The composite foreign key prevents an intent from naming someone else's file even through direct SQL. Recovery targets process interruption. Host power-loss durability remains unverified.
+
+For a manual check, upload a file into a test folder, rename it, move it to root with `folderId: null`, and confirm the download bytes match. Delete it and check that metadata and download return `404` and its name can be reused.
+
+Verification on Windows used `./mvnw.cmd -B clean verify` against fresh disposable PostgreSQL 18.6. All 10 unit/MVC and 28 integration tests passed. Native open-reader deletion was exercised and completed or recovered according to Windows sharing rules. Independent review found an owner-consistency gap in the draft migration, which the composite foreign key and regression test address.
 
 ### File storage permission review follow-up
 

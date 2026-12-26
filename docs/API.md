@@ -9,7 +9,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | POST | /auth/login | Authenticate and rotate session; 200 |
 | POST | /auth/logout | Invalidate session; 204 |
 | GET | /auth/me | Current user; 200 |
-| GET | /auth/csrf | Bootstrap CSRF token for SPA; 200 (recommended addition) |
+| GET | /auth/csrf | Bootstrap a CSRF token for the current session; 200 |
 | GET | /files | List files; 200 |
 | POST | /files | Multipart file and optional folderId; 201 |
 | GET | /files/{id} | Metadata; 200 |
@@ -29,14 +29,26 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-The bootstrap adds one health endpoint alongside the 22 approved feature endpoints and one proposed CSRF bootstrap endpoint. Confirm exact token transport with Spring Security implementation. Obtain a fresh token after login/logout as necessary. No password hash, tokens, absolute paths or storage keys in resource responses.
+The auth routes and HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
 
 ## Health check
 
 `GET /api/v1/health` requires no credentials and returns `200 OK` with the JSON body `{"status":"UP"}`. It checks HTTP application liveness only. It exposes no host information and performs no dependency checks.
 
+## Authentication and sessions
+
+1. Call `GET /api/v1/auth/csrf` and keep the session cookie. Use the returned `headerName` and `token` as a request header on registration, login, logout, and other unsafe requests.
+2. Register with `{username,email,password}`. A successful response contains `{id,username,email,role}` with role `USER`, and the database creates the account and its 10,000,000,000-byte quota in one transaction. Registration leaves login to a separate request.
+3. Log in with `{username,password}`. The response contains the public user fields and a rotated session cookie. Fetch a new CSRF token after login before the next unsafe request.
+4. Send the session cookie to `GET /api/v1/auth/me` to read the current account. A missing or inactive account cannot use an existing session.
+5. Send `POST /api/v1/auth/logout` with a valid token to invalidate the session. The response is `204 No Content`. Fetch a fresh token if the browser needs another session.
+
+Passwords are accepted as supplied with at least 12 Unicode code points and at most 72 UTF-8 bytes. Usernames and email addresses are stripped and lowercased with a locale-independent policy. Usernames use 3 to 50 ASCII letters, digits, dots, underscores, or hyphens and start with a letter or digit. Email addresses use conventional ASCII syntax with a maximum of 255 characters.
+
+Requests with unknown fields, including a supplied registration role, receive `400`. Duplicate username or email receives `409`. Invalid login credentials receive the same `401` response for unknown, inactive, or mismatched accounts. Invalid CSRF receives `403`. A rate-limited request receives `429` with `Retry-After`. Every processed login consumes a direct-peer attempt, and a validly formatted login also consumes a canonical-username attempt. The limits per 60-second window are 30 logins per peer, 10 per username, and 10 registrations per peer. The buckets are in memory and reset on restart. Behind a reverse proxy, clients may share a bucket based on the address of the proxy until trusted forwarding is configured.
+
 ## Request/response shapes
-- Register: {username,email,password}; response {id,username,email,role}. Login: {username,password} (proposed identifier), returns public user details and session cookie.
+- Registration, login, session and CSRF request shapes are described above.
 - Create folder: {name,parentId}; response {id,name,parentId,createdAt,updatedAt}. 
 - Upload: multipart file (binary) and optional folderId; response {id,name,sizeBytes,mimeType,folderId,createdAt,updatedAt}.
 - PATCH file: {name?,folderId?}; PATCH folder: {name?,parentId?}. Omitted field stays unchanged; explicit null moves to root. Reject empty/unsupported updates.

@@ -20,6 +20,11 @@ import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.core.env.MapPropertySource;
 import org.springframework.core.env.StandardEnvironment;
+import org.springframework.mock.web.MockHttpSession;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.web.context.WebApplicationContext;
+import tools.jackson.databind.json.JsonMapper;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -29,6 +34,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -43,13 +49,21 @@ import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertInstanceOf;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 class DatabaseFoundationIT {
     private static final String TEST_ROLE = "homecloud_test";
     private static ConfigurableApplicationContext application;
     private static DataSource dataSource;
+    private static MockMvc mvc;
+    private static final String TEST_PASSWORD = "a-disposable-password";
 
     @BeforeAll
     static void migrateAndRestart() throws SQLException {
@@ -61,12 +75,13 @@ class DatabaseFoundationIT {
         }
 
         requireFreshDatabase(url, password);
-        try (ConfigurableApplicationContext initial = start(url, password)) {
+        try (ConfigurableApplicationContext initial = start(url, password, WebApplicationType.NONE, Map.of())) {
             assertMigrations(testPool(initial, url));
         }
-        application = start(url, password);
+        application = start(url, password, WebApplicationType.SERVLET, Map.of());
         dataSource = testPool(application, url);
         assertMigrations(dataSource);
+        mvc = MockMvcBuilders.webAppContextSetup((WebApplicationContext) application).apply(springSecurity()).build();
     }
 
     @AfterAll
@@ -84,17 +99,21 @@ class DatabaseFoundationIT {
         return value;
     }
 
-    private static ConfigurableApplicationContext start(String url, String password) {
+    private static ConfigurableApplicationContext start(String url, String password, WebApplicationType web,
+            Map<String, Object> additionalSettings) {
         StandardEnvironment environment = new StandardEnvironment();
         environment.getPropertySources().remove(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME);
         environment.getPropertySources().remove(StandardEnvironment.SYSTEM_PROPERTIES_PROPERTY_SOURCE_NAME);
-        environment.getPropertySources().addFirst(new MapPropertySource("disposablePostgres", Map.of(
+        Map<String, Object> settings = new HashMap<>(Map.of(
                 "spring.config.location", "classpath:/application.properties",
+                "server.port", "0",
                 "HOMECLOUD_DB_URL", url,
                 "HOMECLOUD_DB_USER", TEST_ROLE,
-                "HOMECLOUD_DB_PASSWORD", password)));
+                "HOMECLOUD_DB_PASSWORD", password));
+        settings.putAll(additionalSettings);
+        environment.getPropertySources().addFirst(new MapPropertySource("disposablePostgres", settings));
         return new SpringApplicationBuilder(HomeCloudApplication.class)
-                .web(WebApplicationType.NONE)
+                .web(web)
                 .environment(environment)
                 .run();
     }
@@ -120,6 +139,181 @@ class DatabaseFoundationIT {
         assertEquals(url, pool.getJdbcUrl());
         assertEquals(TEST_ROLE, pool.getUsername());
         return pool;
+    }
+
+    @Test
+    void authLifecycleEnforcesCsrfRotatesSessionAndInvalidatesItOnLogout() throws Exception {
+        String username = "test-" + UUID.randomUUID();
+        String registration = registration(username.toUpperCase(java.util.Locale.ROOT), username + "@example.invalid");
+        String login = login(username, TEST_PASSWORD);
+        mvc.perform(get("/api/v1/health")).andExpect(status().isOk());
+        mvc.perform(get("/api/v1/auth/me")).andExpect(status().isUnauthorized());
+        for (String endpoint : List.of("register", "login", "logout")) {
+            mvc.perform(post("/api/v1/auth/" + endpoint).contentType("application/json").content(registration))
+                    .andExpect(status().isForbidden()).andExpect(jsonPath("$.code").value("FORBIDDEN"));
+        }
+
+        CsrfRequest initial = csrf(null);
+        String oldSessionId = initial.session().getId();
+        mvc.perform(authPost("register", initial, registration))
+                .andExpect(status().isCreated()).andExpect(jsonPath("$.username").value(username))
+                .andExpect(jsonPath("$.role").value("USER")).andExpect(jsonPath("$.passwordHash").doesNotExist());
+        mvc.perform(authPost("register", initial, registration)).andExpect(status().isConflict());
+        mvc.perform(authPost("register", initial, registration.replace("{", "{\"role\":\"ADMIN\",")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(authPost("register", initial, registration("!invalid", "bad-email")))
+                .andExpect(status().isBadRequest());
+        mvc.perform(authPost("login", initial, login(username, "invalid-password")))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+
+        var signedIn = mvc.perform(authPost("login", initial, login)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.role").value("USER")).andReturn();
+        MockHttpSession session = (MockHttpSession) signedIn.getRequest().getSession(false);
+        assertNotEquals(oldSessionId, session.getId());
+        mvc.perform(get("/api/v1/auth/me").session(session)).andExpect(status().isOk())
+                .andExpect(jsonPath("$.email").value(username + "@example.invalid"));
+        mvc.perform(authPost("logout", initial, "")).andExpect(status().isForbidden());
+        mvc.perform(authPost("logout", csrf(session), "")).andExpect(status().isNoContent());
+        assertTrue(session.isInvalid());
+
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT u.password_hash, q.limit_bytes FROM users u JOIN storage_quotas q ON q.user_id = u.id
+                     WHERE u.username = ?
+                     """)) {
+            query.setString(1, username);
+            try (ResultSet row = query.executeQuery()) {
+                assertTrue(row.next());
+                assertTrue(row.getString(1).startsWith("{bcrypt}"));
+                assertEquals(10_000_000_000L, row.getLong(2));
+                assertFalse(row.next());
+            }
+        }
+    }
+
+    @Test
+    void deactivationInvalidatesAnExistingSessionAndBlocksFurtherLogin() throws Exception {
+        String username = "test-" + UUID.randomUUID();
+        CsrfRequest initial = csrf(null);
+        mvc.perform(authPost("register", initial, registration(username, username + "@example.invalid")))
+                .andExpect(status().isCreated());
+        var result = mvc.perform(authPost("login", initial, login(username, TEST_PASSWORD)))
+                .andExpect(status().isOk()).andReturn();
+        MockHttpSession session = (MockHttpSession) result.getRequest().getSession(false);
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE users SET is_active = false WHERE username = ?", username);
+        }
+        mvc.perform(get("/api/v1/auth/me").session(session)).andExpect(status().isUnauthorized());
+        assertTrue(session.isInvalid());
+        mvc.perform(authPost("login", csrf(null), login(username, TEST_PASSWORD)))
+                .andExpect(status().isUnauthorized()).andExpect(jsonPath("$.code").value("INVALID_CREDENTIALS"));
+    }
+
+    @Test
+    void concurrentRegistrationCreatesOneAccountAndOneQuota() throws Exception {
+        String username = "test-" + UUID.randomUUID();
+        String body = registration(username, username + "@example.invalid");
+        CsrfRequest firstToken = csrf(null);
+        CsrfRequest secondToken = csrf(null);
+        var workers = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            Future<Integer> first = workers.submit(() -> submitRegistration(start, firstToken, body));
+            Future<Integer> second = workers.submit(() -> submitRegistration(start, secondToken, body));
+            start.countDown();
+            assertEquals(Set.of(201, 409), Set.copyOf(List.of(first.get(10, TimeUnit.SECONDS),
+                    second.get(10, TimeUnit.SECONDS))));
+        } finally {
+            workers.shutdownNow();
+        }
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT count(*) FROM users u JOIN storage_quotas q ON q.user_id = u.id WHERE u.username = ?
+                     """)) {
+            query.setString(1, username);
+            try (ResultSet result = query.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(1, result.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void adminBootstrapCreatesOneAdminAndCannotPromoteAnExistingUser() throws Exception {
+        String url = requireEnvironment("HOMECLOUD_TEST_DB_URL");
+        String password = requireEnvironment("HOMECLOUD_TEST_DB_PASSWORD");
+        String username = "initial-admin";
+        String email = "initial-admin@example.invalid";
+        String publicUser = "public-" + UUID.randomUUID();
+        mvc.perform(authPost("register", csrf(null), registration(publicUser, publicUser + "@example.invalid")))
+                .andExpect(status().isCreated());
+        assertThrows(IllegalStateException.class, () -> start(url, password, WebApplicationType.SERVLET,
+                adminSettings(publicUser, publicUser + "@example.invalid")));
+        for (int startup = 0; startup < 2; startup++) {
+            try (var ignored = start(url, password, WebApplicationType.SERVLET, adminSettings(username, email))) {
+                // Starting again with the same settings must be harmless.
+            }
+        }
+        try (Connection connection = dataSource.getConnection();
+             PreparedStatement query = connection.prepareStatement("""
+                     SELECT u.username, u.role, q.limit_bytes FROM users u JOIN storage_quotas q ON q.user_id = u.id
+                     WHERE u.username IN (?, ?) ORDER BY u.username
+                     """)) {
+            query.setString(1, username);
+            query.setString(2, publicUser);
+            try (ResultSet result = query.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(username, result.getString(1));
+                assertEquals("ADMIN", result.getString(2));
+                assertEquals(10_000_000_000L, result.getLong(3));
+                assertTrue(result.next());
+                assertEquals(publicUser, result.getString(1));
+                assertEquals("USER", result.getString(2));
+                assertFalse(result.next());
+            }
+        }
+    }
+
+    private static Map<String, Object> adminSettings(String username, String email) {
+        return Map.of("HOMECLOUD_ADMIN_USERNAME", username, "HOMECLOUD_ADMIN_EMAIL", email,
+                "HOMECLOUD_ADMIN_PASSWORD", TEST_PASSWORD);
+    }
+
+    private static int submitRegistration(CountDownLatch start, CsrfRequest csrf, String body) throws Exception {
+        assertTrue(start.await(5, TimeUnit.SECONDS));
+        return mvc.perform(authPost("register", csrf, body)).andReturn().getResponse().getStatus();
+    }
+
+    private static CsrfRequest csrf(MockHttpSession session) throws Exception {
+        var request = get("/api/v1/auth/csrf");
+        if (session != null) {
+            request.session(session);
+        }
+        var result = mvc.perform(request).andExpect(status().isOk()).andReturn();
+        var body = new JsonMapper().readTree(result.getResponse().getContentAsString());
+        return new CsrfRequest((MockHttpSession) result.getRequest().getSession(false),
+                body.get("headerName").asText(), body.get("token").asText());
+    }
+
+    private static org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder authPost(String endpoint,
+            CsrfRequest csrf, String body) {
+        return post("/api/v1/auth/" + endpoint).session(csrf.session()).header(csrf.header(), csrf.token())
+                .with(request -> {
+                    request.setRequestedSessionId(csrf.session().getId());
+                    request.setRequestedSessionIdValid(true);
+                    return request;
+                }).contentType("application/json").content(body);
+    }
+
+    private static String registration(String username, String email) {
+        return "{\"username\":\"%s\",\"email\":\"%s\",\"password\":\"%s\"}".formatted(username, email, TEST_PASSWORD);
+    }
+
+    private static String login(String username, String password) {
+        return "{\"username\":\"%s\",\"password\":\"%s\"}".formatted(username, password);
+    }
+
+    private record CsrfRequest(MockHttpSession session, String header, String token) {
     }
 
     @Test

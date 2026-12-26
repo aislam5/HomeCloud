@@ -53,6 +53,18 @@ public class UserAccount {
         this.updatedAt = updatedAt;
     }
 
+    public UUID getId() { return id; }
+
+    public String getUsername() { return username; }
+
+    public String getEmail() { return email; }
+
+    public String getPasswordHash() { return passwordHash; }
+
+    public Role getRole() { return role; }
+
+    public boolean isActive() { return active; }
+
     public enum Role {
         USER, ADMIN
     }

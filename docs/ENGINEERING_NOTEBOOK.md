@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage files and folders, view usage, and read their activity through the API. Administrators can list accounts, change activation, and assign quotas. The login and file browser screens are later milestones.
+The React UI supports registration, sign-in, file and folder browsing, uploads and downloads, dashboard and activity views, and administrator controls. The backend runs Flyway and validates the PostgreSQL schema at startup. Same-origin session cookies identify the account, and CSRF headers protect writes.
 
 ```mermaid
 flowchart LR
@@ -187,6 +187,29 @@ An authenticated account can upload to its root or to one of its folders, then d
 **Try tracing a failure.** Start an upload to a test folder, then create a folder with the same name while the transfer is still running. The upload should return `409 NAME_TAKEN`. Follow the reservation and both possible disk objects through cleanup. [File API contract](API.md#file-uploads-and-downloads)
 
 ## Updating this notebook
+
+### 8. Frontend feature UI
+
+The browser now exposes the merged backend features through responsive React screens. Users can register and sign in, browse root and nested folders, upload and download files, rename and move resources, confirm permanent deletion, view usage and activity, and sign out. Administrators see People for account status and quota assignment. [Issue #15](https://github.com/aislam5/HomeCloud/issues/15)
+
+| Files | Purpose |
+| --- | --- |
+| `frontend/src/App.tsx`, `styles.css` | Restore the session, select hash-based views, gate administrator navigation, display usage, and lay out the responsive workspace. The skip link focuses content without changing routes. |
+| `frontend/src/api/client.ts`, `types.ts`, `format.ts` | Define typed public DTOs, cookie/CSRF requests, session generation guards, cancellation and error handling, and shared display formatting. Historical activity details stay unused by the UI. |
+| `frontend/src/auth/AuthForm.tsx` | Validate registration/sign-in inputs, show server errors, clear credentials after success, and reset the pre-login CSRF token after the backend rotates the session. |
+| `frontend/src/files/FileBrowser.tsx` | Load separate paginated file/folder lists, navigate breadcrumbs, choose move destinations, confirm deletion, and upload sequentially with the destination part first. Native download links preserve streaming. |
+| `frontend/src/dashboard/Dashboard.tsx`, `activity/ActivityView.tsx`, `admin/AdminView.tsx` | Show usage and counts, paginate public activity, and manage account status and quotas with confirmation. Successful admin changes refresh sidebar usage. The quota form uses exact JavaScript-safe integers, with its supported maximum shown to the user. |
+| `frontend/src/App.test.tsx`, `api/client.test.ts`, and feature component test files | Exercise session restoration/expiry, CSRF and multipart handling, canceled/stale responses, invalid successful JSON, UI actions, and loading/error/retry states. |
+| `frontend/package.json`, `package-lock.json`, `tsconfig.json` | Pin compatible DOM/component test dependencies and include the standard iterable DOM types used by form-data tests. |
+| `README.md`, `API.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `PROJECT_STATUS.md`, this notebook | Explain the screens, client security boundaries, dependency choices, local usage, and verification. |
+
+On startup, the app reads `/auth/me`. An anonymous browser sees sign-in. Before a write, the client fetches and caches the CSRF token and sends its header with the HttpOnly session cookie. Login clears the old cached token. A protected `401`, or a `403` whose follow-up account check confirms expiry, clears the private views. A session generation prevents a late response from an older session affecting a new login. Uploads can be canceled and use the provider's server-side recovery rules when a transfer outcome is uncertain.
+
+The implementation keeps the current backend API and React stack. Native dialogs handle modal focus, while native download links keep large file bytes outside JavaScript memory. All private data uses same-origin requests, and credentials are never written to local or session storage.
+
+`npm.cmd test` passed 40 tests and `npm.cmd run build` passed. A live check of the actual API client against isolated local PostgreSQL and storage verified session/CSRF rotation, file bytes, mutations, dashboard/activity, administrator quota rejection, deletion, and logout. Independent review found and resolved session response races and UI consistency issues. Browser and native automation hosts were unavailable, so rendered desktop/mobile inspection remains pending.
+
+For manual review, run both servers, register and sign in, create a folder, upload a small file, compare its downloaded bytes, rename/move/delete it, and inspect Overview and Activity. Sign in as a provisioned administrator to change another account's quota and activation. Check the same screens on a narrow viewport and navigate dialogs with the keyboard.
 
 ### 7. Dashboard, activity, and quota administration
 

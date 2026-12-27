@@ -29,7 +29,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-The listed routes are implemented. Resource responses omit internal values such as password hashes, physical paths, and storage keys. The frontend feature screens are a later roadmap item.
+The listed routes and their frontend feature screens are implemented. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
 
 ## Health check
 

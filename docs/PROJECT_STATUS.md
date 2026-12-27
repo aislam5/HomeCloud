@@ -10,7 +10,14 @@
 | 4. Folder management | [Issue #7](https://github.com/aislam5/HomeCloud/issues/7), [PR #8](https://github.com/aislam5/HomeCloud/pull/8) | Merged. |
 | 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9), [PR #10](https://github.com/aislam5/HomeCloud/pull/10) | Merged. |
 | 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11), [PR #12](https://github.com/aislam5/HomeCloud/pull/12) | Merged. |
-| 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13) | Implemented and independently reviewed on `feature/dashboard-admin`. |
+| 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13), [PR #14](https://github.com/aislam5/HomeCloud/pull/14) | Merged. |
+| 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15) | Implemented on `feature/frontend-ui`. Browser visual verification pending because the browser and native automation hosts are unavailable. |
+
+## Frontend feature verification
+
+- `frontend` — `npm.cmd test` passed 40 tests. `npm.cmd run build` passed TypeScript checking and Vite bundling. Component tests cover authentication, file actions, multipart ordering, destructive confirmation, dashboard/activity/admin states, and session boundary regressions.
+- Live client smoke — the actual frontend API client passed session/CSRF, folder creation, upload/download byte matching, rename/root move, dashboard/activity reads, administrator quota conflict, deletion, and logout checks against disposable local services.
+- Independent review addressed stale session responses, expired logout, malformed successful JSON, focus navigation, supported Unicode filename lengths, and sidebar quota refresh. Browser rendering and responsive layout inspection remain unverified because both automation hosts were unavailable.
 
 ## Dashboard and administration verification
 

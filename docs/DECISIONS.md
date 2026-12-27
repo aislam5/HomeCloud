@@ -34,3 +34,6 @@ Deferred: production TLS serving, email verification/password recovery, backup i
 
 - Dashboard visible file counts exclude pending deletions, while usage includes them until physical cleanup finishes. Activity responses currently expose empty details to avoid disclosing historical JSON values.
 - Administrator writes revalidate the actor while locking actor and target accounts in UUID order. Self-deactivation returns a conflict to preserve an administrator who can manage accounts. Quota decreases must cover committed files and current upload reservations.
+
+- The feature UI uses the existing React stack with hash-based view navigation. Passwords and CSRF tokens stay in memory, and cookies remain controlled by the backend. Native dialogs provide confirmation and keyboard focus behavior. Native download links avoid buffering large files in JavaScript.
+- Component tests use React Testing Library 16.3.3, DOM Testing Library 10.4.2, user-event 14.6.15, and jsdom 31.3.0. Their declared peer dependencies support React 19 and the installed Node 24.20.0. The lockfile pins these development dependencies.

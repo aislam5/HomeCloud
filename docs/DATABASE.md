@@ -28,7 +28,9 @@ Indexes: files(owner_id, folder_id), folders(owner_id, parent_id), activity_logs
 
 The directory uniqueness constraints provide indexes with the `(owner_id, folder_id)` and `(owner_id, parent_id)` prefixes used for listing and foreign key checks.
 
-When implementing activity pagination, check the query plan for `ORDER BY created_at DESC, id DESC` against representative per-user histories. The existing index supplies the timestamp ordering. If sorting timestamp ties is costly, consider extending the index to `(user_id, created_at, id)` in a migration for that feature.
+An activity pagination check over 20,000 temporary per-user entries with timestamp ties used the existing index for descending timestamp order and incremental sort for UUID ties. The first 20 entries completed in 0.057 ms locally. The current index is retained. Larger histories and deeper offset pages can be measured when operational usage requires them.
+
+Dashboard summaries use a repeatable-read snapshot. Activity pages select only public fields and sort timestamp and UUID descending. Folder operations append activity atomically with their changes. Administrator quota checks sum all file rows and upload reservations with PostgreSQL numeric arithmetic while holding the target owner and quota locks. Acting and target accounts are locked in UUID order before administrator writes to avoid cross-account audit foreign-key deadlocks.
 
 Use migrations to define constraints. Hibernate schema validation, not automatic schema modification in deployment.
 

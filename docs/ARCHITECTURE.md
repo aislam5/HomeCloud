@@ -15,6 +15,8 @@ Authenticate and check CSRF -> read the optional destination and file headers ->
 PostgreSQL records upload intent before disk writes. The reconciliation worker claims the same filesystem lock as the upload, checks the reservation in PostgreSQL, then removes incomplete bytes. No database transaction stays open while file bytes are streaming. Downloads are owner-scoped and expose committed files. File deletion records intent, hides pending files, removes physical bytes, then releases metadata and quota in a short transaction. [Storage ADR](adr/0001-storage-consistency.md)
 
 ## Security
+
+Dashboard and activity reads are scoped to the session account. Administrator endpoints list public account fields and change activation and quotas. Administrator writes lock actor and target users in UUID order, recheck authorization, then acquire quota locks as needed. Account and quota activity belongs to the acting administrator. Folder and file activity commits with each operation. Historical activity details are excluded from public queries.
 Session cookie (HttpOnly, Secure in deployment, suitable SameSite policy); rotate session on login, invalidate on logout, require CSRF tokens for unsafe methods. Explicitly authorize each resource by authenticated principal, including destination folders and admin-only actions. Inactive accounts may not log in or continue using a valid session. Avoid path traversal, malicious filenames, executables served inline, and quota races. Force downloads as attachments. Restrict network and OS account privileges; keep secrets external.
 
 ## Testing / deployment

@@ -79,6 +79,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+@org.junit.jupiter.api.TestMethodOrder(org.junit.jupiter.api.MethodOrderer.OrderAnnotation.class)
 class DatabaseFoundationIT {
     private static final java.util.concurrent.atomic.AtomicInteger TEST_PEER =
             new java.util.concurrent.atomic.AtomicInteger();
@@ -303,6 +304,7 @@ class DatabaseFoundationIT {
     }
 
     @Test
+    @org.junit.jupiter.api.Order(1)
     void adminBootstrapCreatesOneAdminAndCannotPromoteAnExistingUser() throws Exception {
         String url = requireEnvironment("HOMECLOUD_TEST_DB_URL");
         String password = requireEnvironment("HOMECLOUD_TEST_DB_PASSWORD");
@@ -993,6 +995,215 @@ class DatabaseFoundationIT {
         var result = mvc.perform(fileUpload(owner, name, bytes, folder, false)).andExpect(status().isCreated())
                 .andReturn().getResponse();
         return UUID.fromString(new JsonMapper().readTree(result.getContentAsString()).get("id").asString());
+    }
+
+    @Test
+    void dashboardAndUsageAreOwnerScopedAndKeepPendingBytesCharged() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID folder = createFolder(owner, "owned", null);
+        UUID file = createFile(owner, "visible.dat", new byte[] {1, 2, 3}, folder);
+        createFile(other, "private.dat", new byte[8], null);
+        for (String endpoint : List.of("/storage/usage", "/dashboard/summary", "/activity")) {
+            mvc.perform(get("/api/v1" + endpoint)).andExpect(status().isUnauthorized());
+        }
+        mvc.perform(get("/api/v1/storage/usage").session(owner.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.usedBytes").value(3))
+                .andExpect(jsonPath("$.limitBytes").value(10_000_000_000L));
+        mvc.perform(get("/api/v1/dashboard/summary").session(owner.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.fileCount").value(1))
+                .andExpect(jsonPath("$.folderCount").value(1)).andExpect(jsonPath("$.usedBytes").value(3));
+        try (var lease = application.getBean(UploadStorage.class).tryLock(storageKey(file)).orElseThrow()) {
+            mvc.perform(folderWrite(delete("/api/v1/files/" + file), owner, ""))
+                    .andExpect(status().isServiceUnavailable());
+            mvc.perform(get("/api/v1/dashboard/summary").session(owner.csrf().session()))
+                    .andExpect(status().isOk()).andExpect(jsonPath("$.fileCount").value(0))
+                    .andExpect(jsonPath("$.usedBytes").value(3));
+        }
+    }
+
+    @Test
+    void activityPaginationUsesUuidTiesAndOmitsPrivateDetails() throws Exception {
+        FolderClient owner = folderClient();
+        FolderClient other = folderClient();
+        UUID first = UUID.fromString("00000000-0000-0000-0000-000000000002");
+        UUID second = UUID.fromString("00000000-0000-0000-0000-000000000001");
+        try (Connection connection = dataSource.getConnection()) {
+            for (UUID id : List.of(first, second, UUID.randomUUID())) {
+                UUID account = id.equals(first) || id.equals(second) ? owner.owner() : other.owner();
+                execute(connection, """
+                        INSERT INTO activity_logs (id,user_id,action,resource_type,details,created_at)
+                        VALUES (?,?,'FILE_UPLOADED','FILE','{"password":"private-secret","storageKey":"private-key"}',
+                        '2099-01-01T00:00:00Z')
+                        """, id, account);
+            }
+        }
+        var result = mvc.perform(get("/api/v1/activity").session(owner.csrf().session()).param("size", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(first.toString())).andReturn().getResponse();
+        assertFalse(result.getContentAsString().contains("private-secret"));
+        assertFalse(result.getContentAsString().contains("private-key"));
+        mvc.perform(get("/api/v1/activity").session(owner.csrf().session()).param("size", "1").param("page", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0].id").value(second.toString()));
+        for (String query : List.of("size=0", "size=101", "page=-1", "page=bad")) {
+            mvc.perform(get("/api/v1/activity?" + query).session(owner.csrf().session()))
+                    .andExpect(status().isBadRequest());
+        }
+    }
+
+    private static FolderClient adminClient() throws Exception {
+        FolderClient admin = folderClient();
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "UPDATE users SET role = 'ADMIN' WHERE id = ?", admin.owner());
+        }
+        return admin;
+    }
+
+    @Test
+    void folderActivityCommitsWithSuccessfulChangesOnly() throws Exception {
+        FolderClient owner = folderClient();
+        UUID parent = createFolder(owner, "parent", null);
+        UUID child = createFolder(owner, "child", parent);
+        mvc.perform(folderWrite(post("/api/v1/folders"), owner,
+                "{\"name\":\"child\",\"parentId\":\"" + parent + "\"}"))
+                .andExpect(status().isConflict());
+        mvc.perform(folderWrite(patch("/api/v1/folders/" + child), owner, "{\"name\":\"renamed\"}"))
+                .andExpect(status().isOk());
+        mvc.perform(folderWrite(patch("/api/v1/folders/" + child), owner, "{\"parentId\":null}"))
+                .andExpect(status().isOk());
+        mvc.perform(folderWrite(delete("/api/v1/folders/" + child), owner, ""))
+                .andExpect(status().isNoContent());
+        mvc.perform(folderWrite(delete("/api/v1/folders/" + parent), owner, ""))
+                .andExpect(status().isNoContent());
+        mvc.perform(get("/api/v1/activity").session(owner.csrf().session()))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.totalItems").value(6))
+                .andExpect(jsonPath("$.items[0].action").value("FOLDER_DELETED"));
+    }
+
+    @Test
+    void adminRoutesRequireRoleCsrfAndValidBodiesAndDeactivateExistingSessions() throws Exception {
+        FolderClient admin = adminClient();
+        FolderClient user = folderClient();
+        mvc.perform(folderWrite(patch("/api/v1/admin/users/" + admin.owner()), admin, "{\"isActive\":false}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("SELF_DEACTIVATION"));
+        String path = "/api/v1/admin/users/" + user.owner();
+        mvc.perform(get("/api/v1/admin/users")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/v1/admin/users").session(user.csrf().session())).andExpect(status().isForbidden());
+        mvc.perform(folderWrite(patch(path), user, "{\"isActive\":false}"))
+                .andExpect(status().isForbidden());
+        var listing = mvc.perform(get("/api/v1/admin/users").session(admin.csrf().session()).param("size", "100"))
+                .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
+        assertFalse(listing.contains("passwordHash"));
+        assertFalse(listing.contains("storageKey"));
+        for (String query : List.of("size=0", "size=101", "page=-1", "page=bad")) {
+            mvc.perform(get("/api/v1/admin/users?" + query).session(admin.csrf().session()))
+                    .andExpect(status().isBadRequest());
+        }
+        mvc.perform(patch(path).session(admin.csrf().session()).contentType("application/json")
+                .content("{\"isActive\":false}")).andExpect(status().isForbidden());
+        for (String body : List.of("null", "{}", "{\"isActive\":null}", "{\"isActive\":1}",
+                "{\"isActive\":true,\"role\":\"ADMIN\"}")) {
+            mvc.perform(folderWrite(patch(path), admin, body)).andExpect(status().isBadRequest());
+        }
+        for (String body : List.of("null", "{}", "{\"limitBytes\":-1}", "{\"limitBytes\":1.2}",
+                "{\"limitBytes\":9223372036854775808}", "{\"limitBytes\":null}", "{\"limitBytes\":1,\"x\":0}")) {
+            mvc.perform(folderWrite(patch(path + "/quota"), admin, body)).andExpect(status().isBadRequest());
+        }
+        mvc.perform(folderWrite(patch("/api/v1/admin/users/" + UUID.randomUUID()), admin, "{\"isActive\":false}"))
+                .andExpect(status().isNotFound());
+        mvc.perform(folderWrite(patch(path + "/quota"), admin, "{\"limitBytes\":5000}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.limitBytes").value(5000));
+        mvc.perform(folderWrite(patch(path), admin, "{\"isActive\":false}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.isActive").value(false));
+        mvc.perform(get("/api/v1/auth/me").session(user.csrf().session())).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void quotaChangesCountCommittedBytesAndUploadReservations() throws Exception {
+        FolderClient admin = adminClient();
+        FolderClient user = folderClient();
+        createFile(user, "owned.dat", new byte[] {1, 2, 3}, null);
+        UUID reservation = UUID.randomUUID();
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "INSERT INTO upload_reservations(storage_id,owner_id,reserved_bytes) VALUES (?,?,100)",
+                    reservation, user.owner());
+        }
+        String path = "/api/v1/admin/users/" + user.owner() + "/quota";
+        mvc.perform(folderWrite(patch(path), admin, "{\"limitBytes\":102}"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("QUOTA_IN_USE"));
+        mvc.perform(folderWrite(patch(path), admin, "{\"limitBytes\":103}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.limitBytes").value(103));
+        try (Connection connection = dataSource.getConnection()) {
+            execute(connection, "DELETE FROM upload_reservations WHERE storage_id = ?", reservation);
+        }
+        mvc.perform(folderWrite(patch(path), admin, "{\"limitBytes\":2}"))
+                .andExpect(status().isConflict());
+        mvc.perform(folderWrite(patch(path), admin, "{\"limitBytes\":3}"))
+                .andExpect(status().isOk());
+    }
+
+    @Test
+    void opposingAdministratorDeactivationsLeaveOneActiveAdministrator() throws Exception {
+        FolderClient first = adminClient();
+        FolderClient second = adminClient();
+        var workers = Executors.newFixedThreadPool(2);
+        var start = new CountDownLatch(1);
+        try {
+            Future<Integer> firstRequest = workers.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return mvc.perform(folderWrite(patch("/api/v1/admin/users/" + second.owner()), first,
+                        "{\"isActive\":false}")).andReturn().getResponse().getStatus();
+            });
+            Future<Integer> secondRequest = workers.submit(() -> {
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return mvc.perform(folderWrite(patch("/api/v1/admin/users/" + first.owner()), second,
+                        "{\"isActive\":false}")).andReturn().getResponse().getStatus();
+            });
+            start.countDown();
+            var statuses = List.of(firstRequest.get(10, TimeUnit.SECONDS), secondRequest.get(10, TimeUnit.SECONDS));
+            assertEquals(1, statuses.stream().filter(status -> status == 200).count());
+            assertTrue(statuses.stream().allMatch(status -> status == 200 || status == 401 || status == 403));
+        } finally {
+            start.countDown();
+            workers.shutdownNow();
+        }
+        try (Connection connection = dataSource.getConnection();
+                var query = connection.prepareStatement("SELECT count(*) FROM users WHERE id IN (?, ?) AND is_active")) {
+            query.setObject(1, first.owner());
+            query.setObject(2, second.owner());
+            try (var result = query.executeQuery()) {
+                assertTrue(result.next());
+                assertEquals(1, result.getInt(1));
+            }
+        }
+    }
+
+    @Test
+    void quotaDecreaseAndUploadCannotBothSpendTheSameCapacity() throws Exception {
+        FolderClient admin = adminClient();
+        FolderClient user = folderClient();
+        String path = "/api/v1/admin/users/" + user.owner() + "/quota";
+        var workers = Executors.newFixedThreadPool(2);
+        var ready = new CountDownLatch(2);
+        var start = new CountDownLatch(1);
+        try {
+            Future<Integer> upload = workers.submit(() -> uploadAfterSignal(user, "race.dat", ready, start));
+            Future<Integer> quota = workers.submit(() -> {
+                ready.countDown();
+                assertTrue(start.await(5, TimeUnit.SECONDS));
+                return mvc.perform(folderWrite(patch(path), admin, "{\"limitBytes\":0}"))
+                        .andReturn().getResponse().getStatus();
+            });
+            assertTrue(ready.await(5, TimeUnit.SECONDS));
+            start.countDown();
+            int uploaded = upload.get(10, TimeUnit.SECONDS);
+            int updated = quota.get(10, TimeUnit.SECONDS);
+            assertTrue(uploaded == 201 && updated == 409 || uploaded == 403 && updated == 200,
+                    "Upload and quota admission must serialize");
+        } finally {
+            start.countDown();
+            workers.shutdownNow();
+        }
     }
 
     private static UUID storageKey(UUID file) throws SQLException {

@@ -29,7 +29,7 @@ Prefix /api/v1. JSON except multipart upload and binary downloads. UUID identifi
 | PATCH | /admin/users/{id} | Admin-only account status; 200 |
 | PATCH | /admin/users/{id}/quota | Admin-only limitBytes update; 200 |
 
-Authentication, folder management, file operations, and the HTTP health check are implemented. The other routes describe planned features. Resource responses omit internal values such as password hashes, physical paths, and storage keys.
+The listed routes are implemented. Resource responses omit internal values such as password hashes, physical paths, and storage keys. The frontend feature screens are a later roadmap item.
 
 ## Health check
 
@@ -89,6 +89,22 @@ Upload returns `404` if the destination folder is missing or belongs to another 
 `DELETE /api/v1/files/{id}` requires a CSRF token and returns `204` after physical removal and metadata finalization. If the object is busy or removal fails, it returns `503 DELETE_PENDING`. The durable intent remains for automatic retry. Pending files disappear from listing, metadata lookup, folder contents, and new downloads, while their directory name and quota usage remain reserved. A repeated DELETE can retry a pending intent. Once complete, another DELETE returns `404`.
 
 Each write uses the existing session and CSRF protection. Rename, move, upload finalization, and deletion intent share the owner lock. Deleting a folder remains forbidden while it holds a pending file deletion.
+
+## Dashboard, activity, and administration
+
+`GET /api/v1/storage/usage` returns the signed-in account's `{usedBytes,limitBytes}`. Usage includes committed file rows pending physical deletion. Upload reservations affect admission checks and are released on completion or cleanup.
+
+`GET /api/v1/dashboard/summary` returns `{fileCount,folderCount,usedBytes,limitBytes,recentActivity}` from one database snapshot. File count excludes pending deletions. Folder count includes all owned folders. Recent activity contains up to ten entries from the same owner's history.
+
+`GET /api/v1/activity` accepts `page` and `size`, defaulting to `0` and `20`, with size between `1` and `100`. It returns the standard page envelope sorted by `createdAt` descending and UUID descending. Each activity contains `id`, `action`, `resourceType`, `resourceId`, `createdAt`, and `details`. Details currently contain an empty object. Historical JSON details remain internal. Folder operations, file operations, and administrator changes record activity within their write transactions. Administrator actions appear in the acting administrator's history.
+
+`GET /api/v1/admin/users` requires ADMIN and returns a page sorted by canonical username and UUID. Each item contains `id`, `username`, `email`, `role`, `isActive`, `createdAt`, and `updatedAt`.
+
+`PATCH /api/v1/admin/users/{id}` accepts exactly `{isActive:boolean}` and returns the updated public account. It requires ADMIN and a valid CSRF header. Deactivation invalidates access on the account's next request. An administrator attempting to deactivate their own account receives `409 SELF_DEACTIVATION`.
+
+`PATCH /api/v1/admin/users/{id}/quota` accepts exactly `{limitBytes:integer}` in the nonnegative signed 64-bit range and returns `{limitBytes}`. It requires ADMIN and CSRF. A limit below committed usage plus active upload reservations returns `409 QUOTA_IN_USE`. Pending file deletions remain charged until physical removal completes. Missing target accounts return `404`, invalid bodies return `400`, and regular users receive `403` on administrator routes.
+
+Administrator writes lock the actor and target account rows in UUID order and revalidate the actor's active ADMIN role. Quota changes then lock the target quota row. Upload and quota decisions serialize on the target owner row.
 
 ## Errors
 JSON {status,code,message}; optional fieldErrors for validation. Use 400 invalid request, 401 no session, 403 denied/quota, 404 missing or other owner's resource, 409 duplicate/conflict/non-empty folder, 413 upload too large, 429 rate limit, 500 unexpected, 507 physical storage exhausted. Never leak stack traces or physical paths.

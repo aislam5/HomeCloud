@@ -4,7 +4,7 @@ Use this notebook to trace a request through the code, understand why the pieces
 
 ## What runs today
 
-The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage folders and upload, list, read, rename, move, download, and delete files through the API. The login and file browser screens are later milestones.
+The React page checks HTTP liveness, and the backend runs Flyway and validates the PostgreSQL schema at startup. Signed-in users can manage files and folders, view usage, and read their activity through the API. Administrators can list accounts, change activation, and assign quotas. The login and file browser screens are later milestones.
 
 ```mermaid
 flowchart LR
@@ -187,6 +187,29 @@ An authenticated account can upload to its root or to one of its folders, then d
 **Try tracing a failure.** Start an upload to a test folder, then create a folder with the same name while the transfer is still running. The upload should return `409 NAME_TAKEN`. Follow the reservation and both possible disk objects through cleanup. [File API contract](API.md#file-uploads-and-downloads)
 
 ## Updating this notebook
+
+### 7. Dashboard, activity, and quota administration
+
+The API now returns the account's usage, visible file count, folder count, and recent activity. Administrators can list public account fields, activate or deactivate another account, and set a quota. This branch builds on the file lifecycle work in PR #12. [Issue #13](https://github.com/aislam5/HomeCloud/issues/13)
+
+| Files | Purpose |
+| --- | --- |
+| `dashboard/DashboardController.java`, `DashboardService.java`, `DashboardRepository.java` | Return owner-scoped usage and a consistent dashboard snapshot. Pending deleted files disappear from visible counts while their bytes remain charged. |
+| `activity/ActivityController.java`, `ActivityService.java`, `ActivityRepository.java`, `ActivityResponses.java` | Return bounded pages ordered by descending timestamp and UUID. Queries select public fields and omit historical JSON details. Recent activity is limited to ten entries. |
+| `users/AdminController.java`, `AdminService.java`, `AdminRepository.java`, `AdminResponses.java`, `AdminError.java` | Validate exact request fields, enforce ADMIN in the service and HTTP layer, and manage activation and quota changes with audit activity. |
+| `AuthConfiguration.java`, `folders/FolderService.java`, `FolderRepository.java` | Authorize the new routes and append folder activity in each successful write transaction. |
+| `DatabaseFoundationIT.java` | Verify totals, isolation, sanitized activity, administrator role and CSRF checks, invalid input, deactivation, reservations, concurrent quota admission, and opposing administrator writes. The first-administrator bootstrap test runs before administrator fixtures exist. |
+| `README.md`, `API.md`, `ARCHITECTURE.md`, `DATABASE.md`, `DECISIONS.md`, storage ADR, `PROJECT_STATUS.md`, this notebook | Document current endpoints, public fields, lock ordering, operational behavior, and verification. |
+
+A dashboard request uses a repeatable-read snapshot so its counts, usage, and activity agree. The activity query scopes every row to the signed-in account and never selects stored JSON details. Folder and file writes append activity in the transaction that changes the resource. Administrative changes append activity to the acting administrator's history, with the target account identified by UUID.
+
+Quota updates lock the actor and target account rows in UUID order, verify the actor remains an active administrator, then lock the target quota. The numeric comparison includes committed files and durable upload reservations. Pending deletion retains its file row, so a quota decrease cannot release those bytes early. This preserves the owner-before-quota order used by uploads while avoiding deadlocks between administrators updating each other through audit foreign keys.
+
+Administrators receive `409 SELF_DEACTIVATION` when attempting to deactivate themselves. Opposing administrator requests serialize and recheck permission, preserving an active account that can manage the others. Null bodies, unknown fields, negative limits, fractions, and out-of-range integers receive `400`. The chosen activity response currently uses empty details for every event, which gives a stable public shape without exposing historical internal JSON.
+
+For a manual check, provision an administrator, register a second account, upload a small file, and read its dashboard and activity. As administrator, set that user's quota above usage, attempt a limit below usage, then deactivate the account and confirm its next authenticated request is rejected.
+
+Verification used `./mvnw.cmd -B clean verify` against disposable PostgreSQL 18.6 on Windows. All 12 unit/MVC and 35 integration tests passed. Independent review identified the cross-administrator audit lock ordering and self-deactivation issues, which the final locking protocol and regression tests address. An `EXPLAIN (ANALYZE, BUFFERS)` check over 20,000 temporary history entries with timestamp ties used a backward scan of the existing owner/timestamp index and incremental sorting. Its first 20 rows completed in 0.057 ms locally, so this change retains the existing index. [Verification details](PROJECT_STATUS.md)
 
 ### 6. File metadata and lifecycle
 

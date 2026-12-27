@@ -24,6 +24,7 @@ public class FolderRepository {
             UNION ALL
             SELECT id, name, created_at, updated_at, 'file' AS type, size_bytes, mime_type
             FROM files file WHERE %s
+                AND NOT EXISTS (SELECT 1 FROM file_deletions WHERE file_id = file.id)
             """.formatted(FOLDER_SIBLINGS, FILE_SIBLINGS);
 
     private final JdbcClient jdbc;

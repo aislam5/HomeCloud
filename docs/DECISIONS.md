@@ -28,6 +28,6 @@ Approved bootstrap decisions:
 - Bind both development servers to loopback and use the Vite proxy to keep browser API requests same-origin. The bootstrap health endpoint reports HTTP application liveness.
 - Provision isolated development and test PostgreSQL in issue 2. The bootstrap builds and runs without a database.
 
-Deferred: file deletion recovery, production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
+Deferred: production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
 
 - The upload limit defaults to 1 decimal GB. The multipart destination precedes the file so the server can reserve quota before streaming. [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md)

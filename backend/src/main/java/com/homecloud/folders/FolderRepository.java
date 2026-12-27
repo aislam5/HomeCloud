@@ -123,6 +123,14 @@ public class FolderRepository {
                 .param("owner", owner).param("id", id).update();
     }
 
+    void recordActivity(UUID owner, UUID id, String action) {
+        jdbc.sql("""
+                INSERT INTO activity_logs (id, user_id, action, resource_type, resource_id, created_at)
+                VALUES (:activity, :owner, :action, 'FOLDER', :id, statement_timestamp())
+                """).param("activity", UUID.randomUUID()).param("owner", owner).param("action", action)
+                .param("id", id).update();
+    }
+
     private JdbcClient.StatementSpec siblings(String sql, UUID owner, UUID parent) {
         return jdbc.sql(sql).param("owner", owner).param("parent", parent);
     }

@@ -100,6 +100,11 @@ class AuthConfiguration {
                         .requestMatchers(HttpMethod.GET, "/api/v1/files", "/api/v1/files/{id}").authenticated()
                         .requestMatchers(HttpMethod.PATCH, "/api/v1/files/{id}").authenticated()
                         .requestMatchers(HttpMethod.DELETE, "/api/v1/files/{id}").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/dashboard/summary", "/api/v1/storage/usage",
+                                "/api/v1/activity").authenticated()
+                        .requestMatchers(HttpMethod.GET, "/api/v1/admin/users").hasRole("ADMIN")
+                        .requestMatchers(HttpMethod.PATCH, "/api/v1/admin/users/{id}",
+                                "/api/v1/admin/users/{id}/quota").hasRole("ADMIN")
                         .requestMatchers(HttpMethod.GET, "/api/v1/files/{id}/download").authenticated()
                         .anyRequest().denyAll())
                 .addFilterBefore(new SessionlessCsrfFilter(), CsrfFilter.class)

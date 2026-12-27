@@ -31,3 +31,6 @@ Approved bootstrap decisions:
 Deferred: production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
 
 - The upload limit defaults to 1 decimal GB. The multipart destination precedes the file so the server can reserve quota before streaming. [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md)
+
+- Dashboard visible file counts exclude pending deletions, while usage includes them until physical cleanup finishes. Activity responses currently expose empty details to avoid disclosing historical JSON values.
+- Administrator writes revalidate the actor while locking actor and target accounts in UUID order. Self-deactivation returns a conflict to preserve an administrator who can manage accounts. Quota decreases must cover committed files and current upload reservations.

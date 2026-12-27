@@ -47,7 +47,9 @@ class FolderService {
         lockOwner(owner);
         requireDestination(owner, parent, null);
         requireAvailableName(owner, parent, name, null);
-        return FolderResponse.from(folders.insert(owner, parent, name));
+        var folder = folders.insert(owner, parent, name);
+        folders.recordActivity(owner, folder.id(), "FOLDER_CREATED");
+        return FolderResponse.from(folder);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -66,7 +68,14 @@ class FolderService {
             requireDestination(owner, parent, id);
         }
         requireAvailableName(owner, parent, name, id);
-        return FolderResponse.from(folders.update(owner, id, parent, name));
+        var folder = folders.update(owner, id, parent, name);
+        if (!name.equals(current.name())) {
+            folders.recordActivity(owner, id, "FOLDER_RENAMED");
+        }
+        if (!Objects.equals(parent, current.parentId())) {
+            folders.recordActivity(owner, id, "FOLDER_MOVED");
+        }
+        return FolderResponse.from(folder);
     }
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
@@ -77,6 +86,7 @@ class FolderService {
             throw FolderError.conflict("FOLDER_NOT_EMPTY", "The folder must be empty before it can be deleted.");
         }
         folders.delete(owner, id);
+        folders.recordActivity(owner, id, "FOLDER_DELETED");
     }
 
     private void lockOwner(UUID owner) {

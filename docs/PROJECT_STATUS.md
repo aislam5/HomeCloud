@@ -9,7 +9,14 @@
 | 3. Authentication and security | [Issue #5](https://github.com/aislam5/HomeCloud/issues/5), [PR #6](https://github.com/aislam5/HomeCloud/pull/6) | Merged. |
 | 4. Folder management | [Issue #7](https://github.com/aislam5/HomeCloud/issues/7), [PR #8](https://github.com/aislam5/HomeCloud/pull/8) | Merged. |
 | 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9), [PR #10](https://github.com/aislam5/HomeCloud/pull/10) | Merged. |
-| 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11) | Implemented on `feature/file-lifecycle`. |
+| 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11), [PR #12](https://github.com/aislam5/HomeCloud/pull/12) | Merged. |
+| 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13) | Implemented and independently reviewed on `feature/dashboard-admin`. |
+
+## Dashboard and administration verification
+
+- `backend` — `./mvnw.cmd -B clean verify` passed 12 unit/MVC tests and 35 integration tests on disposable PostgreSQL 18.6 and isolated Windows storage. Coverage includes owner isolation, sanitized activity, folder activity, administrator role and CSRF enforcement, deactivation, invalid request bodies, upload reservation accounting, and concurrent administrator/quota operations.
+- `EXPLAIN (ANALYZE, BUFFERS)` on an isolated 20,000-entry activity history with timestamp ties used the existing owner/timestamp index backward plus incremental sort. The first 20 rows completed in 0.057 ms in this local check. The existing index was retained.
+- Independent review and combined verification found no remaining blockers. The prerequisite file lifecycle work is merged in PR #12.
 
 ## Database foundation verification
 

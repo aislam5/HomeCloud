@@ -7,7 +7,9 @@ The application runs on native Windows. The frontend shows whether it can reach 
 ## Stack
 HomeCloud uses React, TypeScript and Vite on the frontend, Java, Spring Boot and Maven on the backend, PostgreSQL with Spring Data JPA and Flyway for persistence, and JUnit and Vitest for tests.
 
-The backend uses Spring Security for session authentication and CSRF protection. The roadmap adds local filesystem storage and GitHub Actions.
+The backend uses Spring Security for session authentication and CSRF protection, plus a local filesystem provider for private storage. GitHub Actions is planned.
+
+The backend API supports file and folder operations, dashboard and activity reads, and administrator account and quota controls. Feature screens remain planned. See the [API contract](docs/API.md) and the administrator setup below to exercise these endpoints.
 
 ## Run locally on Windows
 

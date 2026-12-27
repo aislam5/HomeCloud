@@ -1,6 +1,6 @@
 # Storage consistency, quota reservations, and recovery
 
-Status: Folder writes, file metadata operations, upload/download, quota reservation, and upload and deletion recovery are implemented. Administrative quota changes remain planned.
+Status: Folder writes, file metadata operations, upload/download, quota reservation, upload and deletion recovery, and administrative quota changes are implemented.
 
 ## Directory writes
 
@@ -10,7 +10,7 @@ An upload checks the name and destination when it reserves quota and rechecks bo
 
 ## Quota and upload
 
-The upload reservation stores a server-generated UUID shared with the opaque storage key, owner, reserved bytes, creation time, retry time, and whether cleanup has started. The public file ID is a separate UUID. Count committed file sizes plus reservations under the per-user quota. When a transaction needs both locks, acquire the owner row before the quota row, and then work with operation and resource rows. The future quota limit endpoint must use these locks and reject a decrease below committed usage plus reservations.
+The upload reservation stores a server-generated UUID shared with the opaque storage key, owner, reserved bytes, creation time, retry time, and whether cleanup has started. The public file ID is a separate UUID. Count committed file sizes plus reservations under the per-user quota. When a transaction needs both locks, acquire the owner row before the quota row, and then work with operation and resource rows. The quota endpoint uses these locks and rejects a decrease below committed usage plus reservations. Administrator writes additionally lock the actor and target account rows in UUID order before taking the target quota lock.
 
 1. After session and CSRF validation, parse the optional `folderId` and file headers. In a short transaction, verify the destination and reserve the lower of the whole request's `Content-Length` and the configured maximum. Reserve the configured maximum when the request has no length. Framing can make the reservation larger than the file. PostgreSQL's `numeric` arithmetic handles the quota calculation without `BIGINT` sum overflow. The provider enforces the reservation while streaming.
 2. Stream into a private temporary file in the same directory as the final object. Align the file provider's capacity check with application writes using a separate filesystem lock. Other programs can still consume disk space between the check and the write. Force the staged bytes, validate the end of the multipart form, then atomically rename the staged file to its opaque location.

@@ -6,7 +6,7 @@ Windows desktop -> React frontend, Spring Boot API, PostgreSQL and local filesys
 
 ## Application architecture
 Browser -> same-origin HTTP(S) frontend/API -> Spring Security -> controllers -> services -> repositories (PostgreSQL) or storage provider (filesystem).
-Use the Vite development proxy for API requests and a same-origin production arrangement. Select the concrete production serving/TLS strategy later; do not expose the development server publicly.
+Use the Vite development proxy for API requests. Production packages the built frontend into the Spring Boot JAR, with Tailscale Serve providing private HTTPS to the loopback application. Static page/assets and API requests share one origin. A dedicated, unused Tailscale HTTPS port keeps existing Ollama routes intact. The production desktop uses its own database, credentials, and storage outside Git; the development laptop remains separate. See the [deployment guide](DEPLOYMENT.md).
 
 Modular monolith organized by feature: auth, users, files, folders, storage, dashboard, activity, config and common. Each feature owns its business logic, DTOs, repositories and tests where appropriate. Controllers remain thin. Services enforce authorization and invariants, repositories access metadata. A storage interface abstracts physical file operations. The frontend uses typed API calls, feature components and routing; it never receives absolute storage paths.
 

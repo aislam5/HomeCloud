@@ -12,7 +12,16 @@
 | 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11), [PR #12](https://github.com/aislam5/HomeCloud/pull/12) | Merged. |
 | 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13), [PR #14](https://github.com/aislam5/HomeCloud/pull/14) | Merged. |
 | 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15), [PR #16](https://github.com/aislam5/HomeCloud/pull/16) | Merged. Desktop/mobile browser checks are now covered by release verification. |
-| 9. Release quality and CI | [Issue #17](https://github.com/aislam5/HomeCloud/issues/17), [PR #18](https://github.com/aislam5/HomeCloud/pull/18) | Implemented and independently reviewed. Local and hosted Linux/Windows verification passed. |
+| 9. Release quality and CI | [Issue #17](https://github.com/aislam5/HomeCloud/issues/17), [PR #18](https://github.com/aislam5/HomeCloud/pull/18) | Merged. Local and hosted Linux/Windows verification passed. |
+| 10. Private Windows deployment | [Issue #19](https://github.com/aislam5/HomeCloud/issues/19) | Implementation and isolated verification passed. Production desktop provisioning, cold reboot, private HTTPS and Ollama checks remain outstanding. |
+
+## Private Windows deployment verification
+
+- `scripts/Build-Deployment.ps1 -OutputDirectory <fresh-temp-release>` passed in a separate build worktree with 40 frontend tests/build, 16 backend tests and packaged frontend assets. `release.json`, `SHA256SUMS` and the JAR hash matched; uncommitted source was explicitly recorded.
+- `scripts/Test-Deployment.ps1 -ReleaseDirectory <temp-release>` passed packaged HTML/JS and MIME checks, API denial, CSRF, Secure/HttpOnly cookies, registration/login, upload/restart byte persistence, and a stopped PostgreSQL/storage backup restored into a fresh database/storage pair with matching download bytes.
+- `scripts/deployment/Test-DeploymentLauncher.ps1` passed ten isolated controls/rejection checks covering production identity, storage separation, injected settings, checksums, release traversal, protected configuration ACLs and storage junctions. No tasks or production configuration were changed.
+- `scripts/Test-Release.ps1 -SkipBrowserInstall` passed 16 backend unit/MVC tests, 35 integration tests, 40 frontend tests/build and six desktop/mobile browser scenarios. Disposable clusters and test listeners stopped; manual development services remained available.
+- Independent implementation and integration testing used separate worktrees. Code review identified and corrected ambiguous rejection assertions and missing dirty-source provenance. Real task identity, automatic cold-boot recovery, Tailscale HTTPS and preserved Ollama routes require the separate [desktop acceptance record](DEPLOYMENT.md#acceptance-record-still-required-on-the-desktop).
 
 ## Release quality verification
 

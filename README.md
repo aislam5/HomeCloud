@@ -7,7 +7,7 @@ The application runs on native Windows. The frontend provides authentication, fi
 ## Stack
 HomeCloud uses React, TypeScript and Vite on the frontend, Java, Spring Boot and Maven on the backend, PostgreSQL with Spring Data JPA and Flyway for persistence, and JUnit and Vitest for tests.
 
-The backend uses Spring Security for session authentication and CSRF protection, plus a local filesystem provider for private storage. GitHub Actions is planned.
+The backend uses Spring Security for session authentication and CSRF protection, plus a local filesystem provider for private storage. GitHub Actions verifies Linux integration/browser behavior and Windows builds/tests.
 
 The backend API supports file and folder operations, dashboard and activity reads, and administrator account and quota controls. See the [API contract](docs/API.md) and the administrator setup below.
 
@@ -67,7 +67,7 @@ Run `.\mvnw.cmd test` from `backend\` for database-independent backend tests. Fo
 
 For the complete local release suite, run `.\scripts\Test-Release.ps1` from the repository root. It provisions isolated PostgreSQL and storage, runs the existing checks, and exercises desktop/mobile Chromium against the real app. See the [release testing guide](docs/TESTING.md) for prerequisites, diagnostics, and CI behavior.
 
-The Vite proxy is for local development. A future deployment needs same-origin routing for the frontend build and the API.
+The Vite proxy is for local development. The [private Windows deployment guide](docs/DEPLOYMENT.md) describes building a JAR that serves the production frontend and API together, boot-time startup, private Tailscale HTTPS, and update, rollback, backup, and restore procedures. Production runs on the Windows desktop with a separate database, credentials, and dedicated storage outside the repository. Production setup is an explicit operator step after isolated verification.
 
 When staging the Maven Wrapper from Windows, use `git add --chmod=+x -- backend/mvnw` to record the executable bit for Unix checkouts.
 

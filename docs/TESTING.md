@@ -43,3 +43,5 @@ npm.cmd exec -- playwright show-report
 `Verify` runs on pull requests, pushes to `main`, and manual dispatch. The Linux job uses PostgreSQL 18, backend integration checks, frontend component/build checks, and Chromium E2E tests. The Windows job checks native backend unit/MVC tests and frontend tests/build. Official actions are pinned to verified commit SHAs, the repository token is read-only, and checkout does not persist credentials.
 
 CI database passwords are public fixture values used only in disposable runner databases. Runtime hosting credentials remain external to the repository. The workflow does not deploy the application.
+
+Storage unit fixtures explicitly assign their temporary root to the running service account. Elevated Windows runners can otherwise create it under the Administrators group. Permission assertions check that ACL grants go only to the service account, including files whose default Windows owner is that privileged group. The provider's ownership and permission checks remain enabled.

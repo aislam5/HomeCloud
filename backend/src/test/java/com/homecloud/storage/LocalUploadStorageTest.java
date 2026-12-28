@@ -11,6 +11,7 @@ import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.io.TempDir;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -22,6 +23,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class LocalUploadStorageTest {
     @TempDir
     Path root;
+
+    @BeforeEach
+    void prepareServiceOwnedDirectory() throws IOException {
+        var serviceAccount = root.getFileSystem().getUserPrincipalLookupService()
+                .lookupPrincipalByName(System.getProperty("user.name"));
+        // Elevated Windows runners can give newly created directories to Administrators.
+        // The provider requires its dedicated root to belong to the service account.
+        if (!Files.getOwner(root).equals(serviceAccount)) {
+            Files.setOwner(root, serviceAccount);
+        }
+    }
 
     @Test
     void stagesAndPromotesTheBytesThenDiscardsIdempotently() throws IOException {
@@ -83,10 +95,11 @@ class LocalUploadStorageTest {
                     posix.readAttributes().permissions());
         } else {
             var acl = Files.getFileAttributeView(path, AclFileAttributeView.class);
-            var owner = acl.getOwner();
+            var serviceAccount = path.getFileSystem().getUserPrincipalLookupService()
+                    .lookupPrincipalByName(System.getProperty("user.name"));
             assertFalse(acl.getAcl().isEmpty());
             assertTrue(acl.getAcl().stream().allMatch(entry -> entry.type() == AclEntryType.ALLOW
-                    && entry.principal().equals(owner)));
+                    && entry.principal().equals(serviceAccount)));
         }
     }
 

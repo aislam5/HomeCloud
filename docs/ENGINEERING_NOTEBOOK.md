@@ -207,6 +207,8 @@ The local script uses an available PostgreSQL port and leaves the usual review p
 
 The complete Windows run passed 12 backend unit/MVC tests, 35 integration tests, 40 frontend tests, the frontend build, and six Chromium E2E scenarios. Desktop/mobile screenshots were inspected, including long folder names. Independent review found the inherited-configuration isolation gap and the final launcher restricts that environment. Hosted workflow results are recorded after publication. For manual verification, follow `docs/TESTING.md` and open the Playwright report after the local run.
 
+The first hosted Linux job passed. The Windows job exposed a fixture assumption because an elevated runner can assign temporary directories and files to the Administrators group. `LocalUploadStorageTest.java` now provisions its dedicated temporary root under the service account, as required by the provider, and checks ACL grants against that account. This keeps production ownership checks enabled while testing the same private-storage contract on hosted Windows.
+
 ### 8. Frontend feature UI
 
 The browser now exposes the merged backend features through responsive React screens. Users can register and sign in, browse root and nested folders, upload and download files, rename and move resources, confirm permanent deletion, view usage and activity, and sign out. Administrators see People for account status and quota assignment. [Issue #15](https://github.com/aislam5/HomeCloud/issues/15)

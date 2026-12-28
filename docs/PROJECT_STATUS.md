@@ -16,6 +16,7 @@
 
 ## Release quality verification
 
+- PR #18 review follow-up adds the explicit `--` separator to the local Playwright installation command. The default `.\scripts\Test-Release.ps1` run, including browser installation, completed backend verification (12 unit/MVC and 35 integration tests), 40 frontend tests, the production build, and six desktop/mobile E2E tests. Independent review found no blockers.
 - `.\scripts\Test-Release.ps1 -SkipBrowserInstall` passed on Windows with fresh disposable PostgreSQL 18.6. Results were 12 backend unit/MVC tests, 35 backend integration tests, 40 frontend tests, a successful frontend build, and six real desktop/mobile Chromium E2E tests.
 - Desktop and mobile file-browser screenshots were inspected. The suite verified long-name wrapping without horizontal page overflow, keyboard skip-link focus, byte-matching downloads, CSRF and owner denial, and administrator activation/quota behavior.
 - Independent review addressed inherited Spring/JVM configuration, database ownership/freshness checks, startup cleanup, and npm argument forwarding. The manual review app remained reachable on its original ports while test servers stopped.

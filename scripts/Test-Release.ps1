@@ -64,7 +64,7 @@ CREATE ROLE homecloud_e2e LOGIN PASSWORD '$e2ePassword';
     Invoke-Checked npm.cmd @('ls', '--depth=0')
     Invoke-Checked npm.cmd @('test')
     Invoke-Checked npm.cmd @('run', 'build')
-    if (!$SkipBrowserInstall) { Invoke-Checked npm.cmd @('exec', 'playwright', 'install', 'chromium') }
+    if (!$SkipBrowserInstall) { Invoke-Checked npm.cmd @('exec', '--', 'playwright', 'install', 'chromium') }
     Invoke-Checked npm.cmd @('run', 'test:e2e')
 } finally {
     if (Test-Path -LiteralPath $passwordFile) { Remove-Item -LiteralPath $passwordFile }

@@ -188,6 +188,12 @@ An authenticated account can upload to its root or to one of its folders, then d
 
 ## Updating this notebook
 
+### Release script argument-forwarding review follow-up
+
+Copilot's comment on [PR #18](https://github.com/aislam5/HomeCloud/pull/18#discussion_r5075587298) identified a missing npm argument separator. `scripts/Test-Release.ps1` now invokes `npm exec -- playwright install chromium`, matching CI and explicitly forwarding the browser installation arguments to Playwright. Previously, the command omitted `--`, leaving npm to interpret those arguments. No application behavior or security boundaries change. `PROJECT_STATUS.md` records the verification.
+
+The default `.\scripts\Test-Release.ps1` run exercised browser installation without `-SkipBrowserInstall`. Its generated reports show 12 backend unit/MVC tests, 35 integration tests, and all six desktop/mobile Chromium scenarios passing; the frontend's 40 tests and production build also completed before E2E. The disposable PostgreSQL log confirms shutdown after the suite. Independent review found no blockers, and `git diff --check` passed. For a manual check, run the default script and confirm Chromium installation precedes the browser tests.
+
 ### 9. Release quality and CI
 
 The release workflow builds and tests the application on Linux and Windows. Real browser scenarios exercise the same API and UI used during manual review, using generated accounts and files. The local PowerShell script provisions separate backend and browser databases and stops its disposable cluster after verification. [Issue #17](https://github.com/aislam5/HomeCloud/issues/17)

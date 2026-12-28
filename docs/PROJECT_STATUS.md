@@ -11,13 +11,20 @@
 | 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9), [PR #10](https://github.com/aislam5/HomeCloud/pull/10) | Merged. |
 | 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11), [PR #12](https://github.com/aislam5/HomeCloud/pull/12) | Merged. |
 | 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13), [PR #14](https://github.com/aislam5/HomeCloud/pull/14) | Merged. |
-| 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15) | Implemented on `feature/frontend-ui`. Browser visual verification pending because the browser and native automation hosts are unavailable. |
+| 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15), [PR #16](https://github.com/aislam5/HomeCloud/pull/16) | Merged. Desktop/mobile browser checks are now covered by release verification. |
+| 9. Release quality and CI | [Issue #17](https://github.com/aislam5/HomeCloud/issues/17) | Implemented on `feature/release-quality`. Local suite passed. Hosted CI verification pending publication. |
+
+## Release quality verification
+
+- `.\scripts\Test-Release.ps1 -SkipBrowserInstall` passed on Windows with fresh disposable PostgreSQL 18.6. Results were 12 backend unit/MVC tests, 35 backend integration tests, 40 frontend tests, a successful frontend build, and six real desktop/mobile Chromium E2E tests.
+- Desktop and mobile file-browser screenshots were inspected. The suite verified long-name wrapping without horizontal page overflow, keyboard skip-link focus, byte-matching downloads, CSRF and owner denial, and administrator activation/quota behavior.
+- Independent review addressed inherited Spring/JVM configuration, database ownership/freshness checks, startup cleanup, and npm argument forwarding. The manual review app remained reachable on its original ports while test servers stopped.
 
 ## Frontend feature verification
 
 - `frontend` — `npm.cmd test` passed 40 tests. `npm.cmd run build` passed TypeScript checking and Vite bundling. Component tests cover authentication, file actions, multipart ordering, destructive confirmation, dashboard/activity/admin states, and session boundary regressions.
 - Live client smoke — the actual frontend API client passed session/CSRF, folder creation, upload/download byte matching, rename/root move, dashboard/activity reads, administrator quota conflict, deletion, and logout checks against disposable local services.
-- Independent review addressed stale session responses, expired logout, malformed successful JSON, focus navigation, supported Unicode filename lengths, and sidebar quota refresh. Browser rendering and responsive layout inspection remain unverified because both automation hosts were unavailable.
+- Independent review addressed stale session responses, expired logout, malformed successful JSON, focus navigation, supported Unicode filename lengths, and sidebar quota refresh. Interactive browser automation was unavailable at that milestone. The release checks above now exercise desktop/mobile Chromium and provide inspected screenshots.
 
 ## Dashboard and administration verification
 

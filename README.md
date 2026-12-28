@@ -65,6 +65,8 @@ Before accepting uploads, the provider restricts the configured storage director
 
 Run `.\mvnw.cmd test` from `backend\` for database-independent backend tests. For full verification, [start a disposable test cluster and set the test connection variables](docs/POSTGRESQL.md), then run `.\mvnw.cmd verify` from `backend\` to run both suites and package the application. With the frontend dependencies installed, run `npm.cmd test` and `npm.cmd run build` from `frontend\` to run tests, type-check and bundle the frontend.
 
+For the complete local release suite, run `.\scripts\Test-Release.ps1` from the repository root. It provisions isolated PostgreSQL and storage, runs the existing checks, and exercises desktop/mobile Chromium against the real app. See the [release testing guide](docs/TESTING.md) for prerequisites, diagnostics, and CI behavior.
+
 The Vite proxy is for local development. A future deployment needs same-origin routing for the frontend build and the API.
 
 When staging the Maven Wrapper from Windows, use `git add --chmod=+x -- backend/mvnw` to record the executable bit for Unix checkouts.

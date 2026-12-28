@@ -23,3 +23,5 @@ Session cookie (HttpOnly, Secure in deployment, suitable SameSite policy); rotat
 
 ## Testing / deployment
 Unit tests for rules, integration tests with real PostgreSQL for constraints and concurrency, API security tests, frontend tests, smoke test on Windows. CI builds and tests; automated deployment is later. Use a separate disposable test database, not production data. Back up data before destructive schema changes.
+
+GitHub Actions runs Linux PostgreSQL integration and Chromium E2E checks alongside Windows unit/build checks. Browser tests start the packaged API and a separate Vite instance on test-only ports. The launcher validates a fresh owned test database and passes a restricted environment to the Java child. Local Windows verification provisions and stops its own PostgreSQL cluster. [Release testing guide](TESTING.md)

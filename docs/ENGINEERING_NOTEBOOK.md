@@ -209,6 +209,8 @@ The complete Windows run passed 12 backend unit/MVC tests, 35 integration tests,
 
 The first hosted Linux job passed. The Windows job exposed a fixture assumption because an elevated runner can assign temporary directories and files to the Administrators group. `LocalUploadStorageTest.java` now provisions its dedicated temporary root under the service account, as required by the provider, and checks ACL grants against that account. This keeps production ownership checks enabled while testing the same private-storage contract on hosted Windows.
 
+The corrected revision passed both hosted jobs, including the Linux PostgreSQL/browser suite and Windows unit/build checks. The fixture correction also passed `./mvnw.cmd -B clean test` locally with all 12 unit/MVC tests. [Hosted verification run](https://github.com/aislam5/HomeCloud/actions/runs/52323686116) · [PR #18](https://github.com/aislam5/HomeCloud/pull/18)
+
 ### 8. Frontend feature UI
 
 The browser now exposes the merged backend features through responsive React screens. Users can register and sign in, browse root and nested folders, upload and download files, rename and move resources, confirm permanent deletion, view usage and activity, and sign out. Administrators see People for account status and quota assignment. [Issue #15](https://github.com/aislam5/HomeCloud/issues/15)

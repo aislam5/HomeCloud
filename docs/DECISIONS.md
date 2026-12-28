@@ -37,3 +37,5 @@ Deferred: production TLS serving, email verification/password recovery, backup i
 
 - The feature UI uses the existing React stack with hash-based view navigation. Passwords and CSRF tokens stay in memory, and cookies remain controlled by the backend. Native dialogs provide confirmation and keyboard focus behavior. Native download links avoid buffering large files in JavaScript.
 - Component tests use React Testing Library 16.3.3, DOM Testing Library 10.4.2, user-event 14.6.15, and jsdom 31.3.0. Their declared peer dependencies support React 19 and the installed Node 24.20.0. The lockfile pins these development dependencies.
+
+- Release browser tests use Playwright 1.66.1 and its pinned Chromium build, compatible with the installed Node 24. Desktop and mobile Chromium projects run serially against the real API and separate PostgreSQL/storage fixtures. GitHub Actions runs Linux integration/E2E and Windows unit/build checks, with official action versions pinned by commit SHA.

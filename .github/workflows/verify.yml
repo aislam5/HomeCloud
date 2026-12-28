@@ -1,0 +1,149 @@
+name: Verify
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: verify-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: Linux integration and browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_USER: homecloud_setup
+          POSTGRES_PASSWORD: homecloud-ci-setup
+          POSTGRES_DB: postgres
+        ports:
+          - 127.0.0.1:55433:5432
+        options: >-
+          --health-cmd "pg_isready -U homecloud_setup -d postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      # These credentials belong only to this disposable runner's loopback databases.
+      HOMECLOUD_TEST_DB_URL: jdbc:postgresql://127.0.0.1:55433/homecloud_test
+      HOMECLOUD_TEST_DB_PASSWORD: homecloud-ci-test
+      HOMECLOUD_E2E_DB_URL: jdbc:postgresql://127.0.0.1:55433/homecloud_e2e
+      HOMECLOUD_E2E_DB_USER: homecloud_e2e
+      HOMECLOUD_E2E_DB_PASSWORD: homecloud-ci-e2e
+      HOMECLOUD_E2E_ADMIN_PASSWORD: test-only-E2E-password
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Select npm version
+        run: npm install --global npm@12.0.2
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update
+            sudo apt-get install --yes postgresql-client
+          fi
+      - name: Provision isolated databases
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec -i "$POSTGRES_CONTAINER" psql -U homecloud_setup -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+          CREATE ROLE homecloud_test LOGIN PASSWORD 'homecloud-ci-test';
+          CREATE DATABASE homecloud_test OWNER homecloud_test;
+          CREATE ROLE homecloud_e2e LOGIN PASSWORD 'homecloud-ci-e2e';
+          CREATE DATABASE homecloud_e2e OWNER homecloud_e2e;
+          SQL
+      - name: Verify backend with PostgreSQL
+        working-directory: backend
+        run: ./mvnw -B clean verify
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+      - name: Test frontend components
+        working-directory: frontend
+        run: npm test
+      - name: Build frontend
+        working-directory: frontend
+        run: npm run build
+      - name: Install Chromium
+        working-directory: frontend
+        run: npm exec -- playwright install --with-deps chromium
+      - name: Test application in browser
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Retain failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: failure-diagnostics-linux
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+            frontend/playwright-report/
+            frontend/test-results/
+            frontend/e2e-artifacts/
+
+  windows:
+    name: Windows build and unit tests
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Select npm version
+        run: npm.cmd install --global npm@12.0.2
+      - name: Test backend on Windows
+        working-directory: backend
+        run: .\mvnw.cmd -B test
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm.cmd ci
+      - name: Test frontend components
+        working-directory: frontend
+        run: npm.cmd test
+      - name: Build frontend
+        working-directory: frontend
+        run: npm.cmd run build
+      - name: Retain failure diagnostics
+        if: failure()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: failure-diagnostics-windows
+          retention-days: 7
+          if-no-files-found: ignore
+          path: |
+            backend/target/surefire-reports/

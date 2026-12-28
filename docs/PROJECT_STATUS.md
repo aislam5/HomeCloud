@@ -11,13 +11,22 @@
 | 5. File storage, upload, and download | [Issue #9](https://github.com/aislam5/HomeCloud/issues/9), [PR #10](https://github.com/aislam5/HomeCloud/pull/10) | Merged. |
 | 6. File metadata and lifecycle | [Issue #11](https://github.com/aislam5/HomeCloud/issues/11), [PR #12](https://github.com/aislam5/HomeCloud/pull/12) | Merged. |
 | 7. Dashboard, activity, and quota administration | [Issue #13](https://github.com/aislam5/HomeCloud/issues/13), [PR #14](https://github.com/aislam5/HomeCloud/pull/14) | Merged. |
-| 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15) | Implemented on `feature/frontend-ui`. Browser visual verification pending because the browser and native automation hosts are unavailable. |
+| 8. Frontend feature UI | [Issue #15](https://github.com/aislam5/HomeCloud/issues/15), [PR #16](https://github.com/aislam5/HomeCloud/pull/16) | Merged. Desktop/mobile browser checks are now covered by release verification. |
+| 9. Release quality and CI | [Issue #17](https://github.com/aislam5/HomeCloud/issues/17), [PR #18](https://github.com/aislam5/HomeCloud/pull/18) | Implemented and independently reviewed. Local and hosted Linux/Windows verification passed. |
+
+## Release quality verification
+
+- PR #18 review follow-up adds the explicit `--` separator to the local Playwright installation command. The default `.\scripts\Test-Release.ps1` run, including browser installation, completed backend verification (12 unit/MVC and 35 integration tests), 40 frontend tests, the production build, and six desktop/mobile E2E tests. Independent review found no blockers.
+- `.\scripts\Test-Release.ps1 -SkipBrowserInstall` passed on Windows with fresh disposable PostgreSQL 18.6. Results were 12 backend unit/MVC tests, 35 backend integration tests, 40 frontend tests, a successful frontend build, and six real desktop/mobile Chromium E2E tests.
+- Desktop and mobile file-browser screenshots were inspected. The suite verified long-name wrapping without horizontal page overflow, keyboard skip-link focus, byte-matching downloads, CSRF and owner denial, and administrator activation/quota behavior.
+- Independent review addressed inherited Spring/JVM configuration, database ownership/freshness checks, startup cleanup, and npm argument forwarding. The manual review app remained reachable on its original ports while test servers stopped.
+- Hosted Linux integration/browser and Windows build/unit jobs passed after the storage fixtures explicitly established service-account ownership on elevated Windows. [Hosted verification run](https://github.com/aislam5/HomeCloud/actions/runs/52323686116)
 
 ## Frontend feature verification
 
 - `frontend` — `npm.cmd test` passed 40 tests. `npm.cmd run build` passed TypeScript checking and Vite bundling. Component tests cover authentication, file actions, multipart ordering, destructive confirmation, dashboard/activity/admin states, and session boundary regressions.
 - Live client smoke — the actual frontend API client passed session/CSRF, folder creation, upload/download byte matching, rename/root move, dashboard/activity reads, administrator quota conflict, deletion, and logout checks against disposable local services.
-- Independent review addressed stale session responses, expired logout, malformed successful JSON, focus navigation, supported Unicode filename lengths, and sidebar quota refresh. Browser rendering and responsive layout inspection remain unverified because both automation hosts were unavailable.
+- Independent review addressed stale session responses, expired logout, malformed successful JSON, focus navigation, supported Unicode filename lengths, and sidebar quota refresh. Interactive browser automation was unavailable at that milestone. The release checks above now exercise desktop/mobile Chromium and provide inspected screenshots.
 
 ## Dashboard and administration verification
 

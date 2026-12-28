@@ -188,6 +188,35 @@ An authenticated account can upload to its root or to one of its folders, then d
 
 ## Updating this notebook
 
+### Release script argument-forwarding review follow-up
+
+Copilot's comment on [PR #18](https://github.com/aislam5/HomeCloud/pull/18#discussion_r5075587298) identified a missing npm argument separator. `scripts/Test-Release.ps1` now invokes `npm exec -- playwright install chromium`, matching CI and explicitly forwarding the browser installation arguments to Playwright. Previously, the command omitted `--`, leaving npm to interpret those arguments. No application behavior or security boundaries change. `PROJECT_STATUS.md` records the verification.
+
+The default `.\scripts\Test-Release.ps1` run exercised browser installation without `-SkipBrowserInstall`. Its generated reports show 12 backend unit/MVC tests, 35 integration tests, and all six desktop/mobile Chromium scenarios passing; the frontend's 40 tests and production build also completed before E2E. The disposable PostgreSQL log confirms shutdown after the suite. Independent review found no blockers, and `git diff --check` passed. For a manual check, run the default script and confirm Chromium installation precedes the browser tests.
+
+### 9. Release quality and CI
+
+The release workflow builds and tests the application on Linux and Windows. Real browser scenarios exercise the same API and UI used during manual review, using generated accounts and files. The local PowerShell script provisions separate backend and browser databases and stops its disposable cluster after verification. [Issue #17](https://github.com/aislam5/HomeCloud/issues/17)
+
+| Files | Purpose |
+| --- | --- |
+| `.github/workflows/verify.yml` | Run Linux PostgreSQL 18 integration and browser checks, plus Windows unit/build checks. Pin official actions, use a read-only repository token, and retain failure diagnostics for seven days. |
+| `frontend/playwright.config.ts`, `e2e/homecloud.spec.ts` | Define serial desktop/mobile Chromium projects and real authentication, file lifecycle, download, access denial, and administrator scenarios. Capture screenshots and failure traces. |
+| `frontend/e2e/start-backend.mjs` | Validate the dedicated database's name, role, ownership, permissions, and freshness before launching the packaged API with private temporary storage. Restrict inherited environment variables so host Spring/JVM settings cannot redirect migrations. |
+| `scripts/Test-Release.ps1` | Generate disposable credentials and a loopback cluster, build/verify in order, restore environment variables, and stop the owned database even after test failure or startup timeout. |
+| `frontend/package.json`, `package-lock.json`, `tsconfig.e2e.json`, `vite.config.ts`, `.gitignore` | Pin Playwright, separate component and browser test discovery, type-check browser specs, isolate Vite caches, and exclude generated reports and logs from Git. |
+| `README.md`, `TESTING.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `PROJECT_STATUS.md`, this notebook | Explain local/CI entry points, test isolation, diagnostics, compatibility choices, and verification evidence. |
+
+The Linux job first provisions two fresh databases under non-superuser roles. Backend verification applies migrations to its integration database and packages the JAR. Playwright starts a second API and frontend on ports `18080` and `15173`, using the E2E database. A preflight checks the connection before Spring starts. Only platform variables and explicit fixture settings reach Java. Deliberately conflicting parent connection settings confirm that boundary. Browser tests keep session cookies in separate contexts and use real CSRF headers and file bytes.
+
+The local script uses an available PostgreSQL port and leaves the usual review ports alone. Vite's second-instance option and separate cache let both frontends coexist. CI installs clean dependencies with `npm ci`. The local command reuses installed dependencies after checking their declared versions, so it does not replace files underneath a running review frontend.
+
+The complete Windows run passed 12 backend unit/MVC tests, 35 integration tests, 40 frontend tests, the frontend build, and six Chromium E2E scenarios. Desktop/mobile screenshots were inspected, including long folder names. Independent review found the inherited-configuration isolation gap and the final launcher restricts that environment. Hosted workflow results are recorded after publication. For manual verification, follow `docs/TESTING.md` and open the Playwright report after the local run.
+
+The first hosted Linux job passed. The Windows job exposed a fixture assumption because an elevated runner can assign temporary directories and files to the Administrators group. `LocalUploadStorageTest.java` now provisions its dedicated temporary root under the service account, as required by the provider, and checks ACL grants against that account. This keeps production ownership checks enabled while testing the same private-storage contract on hosted Windows.
+
+The corrected revision passed both hosted jobs, including the Linux PostgreSQL/browser suite and Windows unit/build checks. The fixture correction also passed `./mvnw.cmd -B clean test` locally with all 12 unit/MVC tests. [Hosted verification run](https://github.com/aislam5/HomeCloud/actions/runs/52323686116) · [PR #18](https://github.com/aislam5/HomeCloud/pull/18)
+
 ### 8. Frontend feature UI
 
 The browser now exposes the merged backend features through responsive React screens. Users can register and sign in, browse root and nested folders, upload and download files, rename and move resources, confirm permanent deletion, view usage and activity, and sign out. Administrators see People for account status and quota assignment. [Issue #15](https://github.com/aislam5/HomeCloud/issues/15)

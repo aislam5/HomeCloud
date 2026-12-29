@@ -142,6 +142,8 @@ jobs:
         run: .\scripts\Build-Deployment.ps1 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'homecloud-release')
       - name: Check isolated deployment launcher validation
         run: .\scripts\deployment\Test-DeploymentLauncher.ps1
+      - name: Check task registration validation without host changes
+        run: .\scripts\deployment\Test-TaskRegistration.ps1
       - name: Retain failure diagnostics
         if: failure()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

@@ -41,6 +41,27 @@ An upload uses a short database transaction to reserve quota, streams to tempora
 
 ## Change history
 
+### PR #20 inline review follow-up
+
+The [deployment review](https://github.com/aislam5/HomeCloud/pull/20) identified gaps in direct production startup validation, Windows launcher paths/permissions, task identity checks, startup diagnostics, and release verification. The fixes preserve the existing packaged application, private Tailscale entry point, and operator-run installation design. No dependencies are added.
+
+| Files | Contribution |
+| --- | --- |
+| `config/ProductionConfiguration.java`, `ProductionConfigurationTest.java` | Inspect storage ancestors using no-follow basic attributes, rejecting Windows junctions as well as symbolic links; check resolved Git ancestry. Validate SameSite, cookie-only tracking, disabled servlet multipart parsing, nonblank passwords, database URL/path/port and local storage before datasource creation. Tests include a real Windows junction, missing storage tails, unsafe overrides and accepted settings. |
+| `scripts/deployment/Start-HomeCloud.ps1`, `Register-HomeCloudTask.ps1` | Harden configuration/artifact paths and configuration-directory permissions; retain bounded JVM startup diagnostics and supervision through logging failures; validate a dedicated local task account and quote normalized paths safely. |
+| `scripts/Build-Deployment.ps1` | Discover the single packaged JAR independently of the Maven version and write UTF-8 release JSON without a PowerShell 5.1 BOM. |
+| `scripts/deployment/Test-DeploymentLauncher.ps1`, `Test-TaskRegistration.ps1`, `scripts/Test-Deployment.ps1` | Exercise launcher rejection/failure cases, mocked account/task validation and packaged application behavior. The deployment harness checks checksum syntax, SameSite and private classpath-file denial, and restores with the documented ownership/privilege flags. Launcher and deployment fixtures are cleaned by default, with `-KeepFixture` for inspection; task tests always remove their mock fixture. |
+| `.github/workflows/verify.yml` | Run the mocked task-registration checks alongside existing launcher validation in Windows CI. |
+| `docs/DEPLOYMENT.md`, `TESTING.md`, `PROJECT_STATUS.md`, this notebook | Explain the updated startup flow, diagnostics, fixture cleanup, verification evidence and remaining desktop checks. |
+
+Startup validates the external configuration and selected artifact before creating Java. Direct production-profile startup independently validates effective Spring settings and storage ancestry before database initialization. This closes the junction bypass even when the PowerShell launcher is bypassed. The supervisor retains its exclusive lease and drains both JVM output streams while the child runs; bounded logs preserve failures that happen before application logging initializes.
+
+The optional asset-cache/favicon suggestion is deferred: the existing security cache headers and favicon response are acceptable for the private MVP, as the review explicitly allows. Keeping the current behavior avoids adding a separate cache policy in this deployment correction.
+
+Verification passed on Windows PowerShell 5.1 in separate feature worktrees: the deployment build ran 40 frontend tests/build and 17 backend tests, including all five production-configuration tests and the actual junction case. Release JSON was BOM-free and both manifests matched the JAR hash. The packaged deployment harness verified anonymous `401` and signed-in `403` private-file denial, CSRF and Secure/HttpOnly/SameSite=Lax cookies, upload/restart byte persistence, and matching download bytes after backup/restore with `--no-owner --no-privileges`. Its owned PostgreSQL server stopped and its fixture was removed. Launcher tests passed parent ACL/junction rejection, lock contention, rotation, transient log-lock recovery and both output streams; mocked task tests passed account and quoting checks without host changes. An initial anonymous-denial assertion expected `403`; verification exposed the existing `401` contract, and the final test checks both anonymous and authenticated denial. Independent final review found no blockers and the diff check passed. [Exact commands and limitations](PROJECT_STATUS.md#pr-20-inline-review-follow-up).
+
+Production desktop task registration, cold reboot, Tailscale HTTPS and Ollama checks remain separate operator acceptance steps. For manual verification, run the installed launcher with `-ValidateOnly` under the dedicated account and then follow the desktop acceptance procedure, inspecting the JVM startup logs on failure. No commit, push or deployment was performed.
+
 ### 1. Bootstrap the frontend and backend
 
 **What changed.** The first milestone connected a React page to one Spring Boot endpoint and established local Windows build and test commands. The health request is a small way to verify the route from browser to backend while later features are still being built. [Issue #1](https://github.com/aislam5/HomeCloud/issues/1) · [PR #2](https://github.com/aislam5/HomeCloud/pull/2)

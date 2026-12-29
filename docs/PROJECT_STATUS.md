@@ -17,6 +17,26 @@
 
 ## Private Windows deployment verification
 
+### PR #20 inline review follow-up
+
+[PR #20](https://github.com/aislam5/HomeCloud/pull/20) follow-up fixes production-profile junction/validation gaps, launcher reparse and configuration-directory permission checks, privileged task-account rejection and argument quoting, bounded JVM/supervisor diagnostics, release JAR discovery/JSON encoding, and deployment-test parity. The optional asset-cache/favicon behavior remains unchanged by an explicit documented choice.
+
+Verification ran in isolated feature worktrees on Windows PowerShell 5.1. From the corresponding worktree root (with `$release` set to the fresh temporary release directory), commands and results were:
+
+| Command | Result |
+| --- | --- |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Build-Deployment.ps1 -OutputDirectory $release` | Passed 40 frontend tests/build, 17 backend tests (including all five production-configuration tests and the actual Windows junction test), and JAR packaging. Release JSON was BOM-free and its hash matched the JAR and checksum manifest. Dirty source was recorded. |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-Deployment.ps1 -ReleaseDirectory $release` | Passed packaged UI/JS MIME, anonymous `401` and authenticated `403` private-file denial, session/CSRF and Secure/HttpOnly/SameSite=Lax cookies, upload/restart byte matching, and backup/restore byte matching with the documented restore flags. The owned PostgreSQL server stopped and the fixture was removed. |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deployment\Test-DeploymentLauncher.ps1` | Passed existing rejection cases plus configuration-parent ACL, configuration/current-selection junctions, supervisor lock contention, log rotation, transient log-lock recovery and both child output streams. Fixture cleanup passed. |
+| `powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\deployment\Test-TaskRegistration.ps1` | Passed mocked service/admin/nonlocal-account denial, local Administrators membership, normalized task identity and trailing-backslash quoting. No real task or account was changed. |
+| `git -c core.safecrlf=false diff --check` | Passed. |
+
+The initial deployment run exposed an incorrect anonymous `403` test expectation; the final assertions follow the existing authentication contract and also check signed-in denial. Independent review of the final combined changes found no blockers. The PowerShell execution-policy override applied only to test child processes on this build host; production task policy remains unchanged. The full release/browser suite and hosted CI were not rerun for this follow-up. Actual desktop task registration, cold boot, private HTTPS and Ollama acceptance remain pending; no commit, push or deployment was performed.
+
+Suggested manual check: under the dedicated desktop service account run the installed launcher with `-ValidateOnly`, then follow the existing cold-boot/private-HTTPS acceptance procedure and inspect the bounded JVM startup logs if startup fails.
+
+### Original deployment preparation
+
 - `scripts/Build-Deployment.ps1 -OutputDirectory <fresh-temp-release>` passed in a separate build worktree with 40 frontend tests/build, 16 backend tests and packaged frontend assets. `release.json`, `SHA256SUMS` and the JAR hash matched; uncommitted source was explicitly recorded.
 - `scripts/Test-Deployment.ps1 -ReleaseDirectory <temp-release>` passed packaged HTML/JS and MIME checks, API denial, CSRF, Secure/HttpOnly cookies, registration/login, upload/restart byte persistence, and a stopped PostgreSQL/storage backup restored into a fresh database/storage pair with matching download bytes.
 - `scripts/deployment/Test-DeploymentLauncher.ps1` passed ten isolated controls/rejection checks covering production identity, storage separation, injected settings, checksums, release traversal, protected configuration ACLs and storage junctions. No tasks or production configuration were changed.

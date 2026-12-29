@@ -28,7 +28,7 @@ Approved bootstrap decisions:
 - Bind both development servers to loopback and use the Vite proxy to keep browser API requests same-origin. The bootstrap health endpoint reports HTTP application liveness.
 - Provision isolated development and test PostgreSQL in issue 2. The bootstrap builds and runs without a database.
 
-Deferred: production TLS serving, email verification/password recovery, backup implementation, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
+Deferred: email verification/password recovery, backup/versioning as an application feature, public internet access, distributed services. Record new decisions and trade-offs here; don't silently change the accepted scope.
 
 - The upload limit defaults to 1 decimal GB. The multipart destination precedes the file so the server can reserve quota before streaming. [Storage consistency, quota reservations, and recovery](adr/0001-storage-consistency.md)
 
@@ -39,3 +39,11 @@ Deferred: production TLS serving, email verification/password recovery, backup i
 - Component tests use React Testing Library 16.3.3, DOM Testing Library 10.4.2, user-event 14.6.15, and jsdom 31.3.0. Their declared peer dependencies support React 19 and the installed Node 24.20.0. The lockfile pins these development dependencies.
 
 - Release browser tests use Playwright 1.66.1 and its pinned Chromium build, compatible with the installed Node 24. Desktop and mobile Chromium projects run serially against the real API and separate PostgreSQL/storage fixtures. GitHub Actions runs Linux integration/E2E and Windows unit/build checks, with official action versions pinned by commit SHA.
+
+## Private Windows deployment decisions
+
+- The production host is the Windows desktop, separate from the development laptop. Production PostgreSQL, application credentials, and private storage are provisioned separately. Storage is an explicit absolute directory outside Git and the immutable release directory.
+- The built frontend ships inside the Spring Boot JAR. Tailscale Serve is the exclusive private HTTPS entry point; the application stays on loopback with Secure session cookies and CSRF enabled. Operator setup reserves an unused HTTPS port and preserves existing Ollama and Tailscale routes. No public exposure is part of deployment.
+- A boot-triggered Windows Scheduled Task runs under a dedicated non-administrator account using password logon, without an interactive session. Host account/task/Tailscale setup is an operator procedure, never a build or test side effect.
+- Releases are immutable and identified by commit and SHA-256. Updates stop the application before selecting a verified release. Rollback must account for database migrations; an old JAR alone cannot undo a schema change.
+- Operational backups stop all HomeCloud writers before capturing the database and matching file storage. Restore rehearsals use a fresh isolated database and storage directory. Production desktop and reboot/Tailscale acceptance remain explicit host checks after isolated tests. [Issue #19](https://github.com/aislam5/HomeCloud/issues/19)

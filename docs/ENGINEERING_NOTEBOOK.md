@@ -19,6 +19,18 @@ flowchart LR
 3. `HealthController.java` returns `{"status":"UP"}`. The frontend validates the response and shows whether the backend is reachable. The request times out after five seconds and can be canceled when the component unmounts.
 4. With the database foundation, Spring Boot needs a reachable PostgreSQL database to start. Flyway applies pending schema changes, then Hibernate checks that the Java mappings fit the schema. Once the server is running, the health handler answers without querying PostgreSQL. An `UP` response proves the HTTP process can answer. A database readiness check would answer a different operational question.
 
+The production artifact adds the following serving path. Its packaged application is verified in isolated environments; desktop installation and private HTTPS acceptance remain operator steps.
+
+```mermaid
+flowchart LR
+    Laptop[Authorized tailnet browser] -->|Private HTTPS| Serve[Tailscale Serve on desktop]
+    Serve -->|Loopback HTTP| Jar[Packaged React UI and Spring Boot API]
+    Jar --> ProdDB[(Separate production PostgreSQL)]
+    Jar --> Files[Dedicated private storage outside Git]
+    Task[Boot task under dedicated account] --> Supervisor[HomeCloud supervisor]
+    Supervisor --> Jar
+```
+
 ## How the planned system fits together
 
 HomeCloud is designed as a **modular monolith**. One Spring Boot application hosts the backend, with code grouped by feature such as users, folders, files, and activity. As those features land, controllers will translate HTTP requests and responses, services will apply business rules and permissions, and repositories will read and write PostgreSQL. DTOs define what crosses the API boundary. For example, a user response can include a username while keeping the password hash inside the backend.
@@ -28,6 +40,27 @@ PostgreSQL holds the file's owner, display name, folder, and size. The storage p
 An upload uses a short database transaction to reserve quota, streams to temporary storage, and commits metadata in a second transaction. If the process stops after moving the bytes but before committing, the reservation still exists. The recovery worker uses the same filesystem lock and checks the reservation before cleaning up. [Storage ADR](adr/0001-storage-consistency.md)
 
 ## Change history
+
+### PR #20 inline review follow-up
+
+The [deployment review](https://github.com/aislam5/HomeCloud/pull/20) identified gaps in direct production startup validation, Windows launcher paths/permissions, task identity checks, startup diagnostics, and release verification. The fixes preserve the existing packaged application, private Tailscale entry point, and operator-run installation design. No dependencies are added.
+
+| Files | Contribution |
+| --- | --- |
+| `config/ProductionConfiguration.java`, `ProductionConfigurationTest.java` | Inspect storage ancestors using no-follow basic attributes, rejecting Windows junctions as well as symbolic links; check resolved Git ancestry. Validate SameSite, cookie-only tracking, disabled servlet multipart parsing, nonblank passwords, database URL/path/port and local storage before datasource creation. Tests include a real Windows junction, missing storage tails, unsafe overrides and accepted settings. |
+| `scripts/deployment/Start-HomeCloud.ps1`, `Register-HomeCloudTask.ps1` | Harden configuration/artifact paths and configuration-directory permissions; retain bounded JVM startup diagnostics and supervision through logging failures; validate a dedicated local task account and quote normalized paths safely. |
+| `scripts/Build-Deployment.ps1` | Discover the single packaged JAR independently of the Maven version and write UTF-8 release JSON without a PowerShell 5.1 BOM. |
+| `scripts/deployment/Test-DeploymentLauncher.ps1`, `Test-TaskRegistration.ps1`, `scripts/Test-Deployment.ps1` | Exercise launcher rejection/failure cases, mocked account/task validation and packaged application behavior. The deployment harness checks checksum syntax, SameSite and private classpath-file denial, and restores with the documented ownership/privilege flags. Launcher and deployment fixtures are cleaned by default, with `-KeepFixture` for inspection; task tests always remove their mock fixture. |
+| `.github/workflows/verify.yml` | Run the mocked task-registration checks alongside existing launcher validation in Windows CI. |
+| `docs/DEPLOYMENT.md`, `TESTING.md`, `PROJECT_STATUS.md`, this notebook | Explain the updated startup flow, diagnostics, fixture cleanup, verification evidence and remaining desktop checks. |
+
+Startup validates the external configuration and selected artifact before creating Java. Direct production-profile startup independently validates effective Spring settings and storage ancestry before database initialization. This closes the junction bypass even when the PowerShell launcher is bypassed. The supervisor retains its exclusive lease and drains both JVM output streams while the child runs; bounded logs preserve failures that happen before application logging initializes.
+
+The optional asset-cache/favicon suggestion is deferred: the existing security cache headers and favicon response are acceptable for the private MVP, as the review explicitly allows. Keeping the current behavior avoids adding a separate cache policy in this deployment correction.
+
+Verification passed on Windows PowerShell 5.1 in separate feature worktrees: the deployment build ran 40 frontend tests/build and 17 backend tests, including all five production-configuration tests and the actual junction case. Release JSON was BOM-free and both manifests matched the JAR hash. The packaged deployment harness verified anonymous `401` and signed-in `403` private-file denial, CSRF and Secure/HttpOnly/SameSite=Lax cookies, upload/restart byte persistence, and matching download bytes after backup/restore with `--no-owner --no-privileges`. Its owned PostgreSQL server stopped and its fixture was removed. Launcher tests passed parent ACL/junction rejection, lock contention, rotation, transient log-lock recovery and both output streams; mocked task tests passed account and quoting checks without host changes. An initial anonymous-denial assertion expected `403`; verification exposed the existing `401` contract, and the final test checks both anonymous and authenticated denial. Independent final review found no blockers and the diff check passed. [Exact commands and limitations](PROJECT_STATUS.md#pr-20-inline-review-follow-up).
+
+Production desktop task registration, cold reboot, Tailscale HTTPS and Ollama checks remain separate operator acceptance steps. For manual verification, run the installed launcher with `-ValidateOnly` under the dedicated account and then follow the desktop acceptance procedure, inspecting the JVM startup logs on failure. No commit, push or deployment was performed.
 
 ### 1. Bootstrap the frontend and backend
 
@@ -187,6 +220,28 @@ An authenticated account can upload to its root or to one of its folders, then d
 **Try tracing a failure.** Start an upload to a test folder, then create a folder with the same name while the transfer is still running. The upload should return `409 NAME_TAKEN`. Follow the reservation and both possible disk objects through cleanup. [File API contract](API.md#file-uploads-and-downloads)
 
 ## Updating this notebook
+
+### 10. Private Windows deployment preparation
+
+[Issue #19](https://github.com/aislam5/HomeCloud/issues/19) prepares an immutable application release for the production Windows desktop. The development laptop and its running services remain separate. Production requires its own PostgreSQL database, role, password, and explicit private storage outside Git. Actual desktop provisioning, cold reboot and Tailscale acceptance have not run.
+
+| Files | Purpose |
+| --- | --- |
+| `scripts/Build-Deployment.ps1` | Builds/tests the frontend and backend, stages public assets only in Maven's generated output, and creates `homecloud.jar`, `SHA256SUMS` and `release.json` with source commit, dirty status, build time and artifact hash. |
+| `AuthConfiguration.java`, `application-production.properties` | Permit public GET/HEAD for the packaged page/assets, while preserving API authentication and CSRF; select loopback, Secure cookies and packaged-only static resources in production. |
+| `config/ProductionConfiguration.java`, `ProductionConfigurationTest.java` | Validate resolved production settings before datasource singleton creation, preventing unsafe database/storage/profile settings from reaching Flyway. Tests cover accepted settings, unsafe overrides, development profile/Git storage rejection and early validation ordering. |
+| `scripts/deployment/Start-HomeCloud.ps1`, `Register-HomeCloudTask.ps1` | Validate private runtime configuration and the selected release, restrict the Java environment, prevent duplicate supervisors, retry application exits, and register an explicit password-logon boot task under a dedicated limited account. |
+| `scripts/deployment/Test-DeploymentLauncher.ps1`, `scripts/Test-Deployment.ps1` | Exercise isolated launcher validation and real packaged UI/API operation, authentication/CSRF, Secure cookies, upload/restart persistence, and a stopped database/storage backup restored into fresh destinations. |
+| `.github/workflows/verify.yml` | Add production artifact building and isolated launcher validation to the existing Windows CI job. |
+| `README.md`, `ARCHITECTURE.md`, `DECISIONS.md`, `DEPLOYMENT.md`, `TESTING.md`, `PROJECT_STATUS.md`, this notebook | Explain the production boundary, operating procedures, verification and remaining desktop acceptance checks. |
+
+The build produces one JAR serving the React page/assets and API from the same origin. On the desktop, the operator creates an external release tree, protected runtime configuration, and a separate service-owned storage directory. The startup task invokes the supervisor without interactive login. Only explicit settings reach Java, which validates the production boundary before initializing PostgreSQL. Tailscale Serve terminates private HTTPS and proxies to loopback. An unused dedicated HTTPS port preserves existing Ollama mappings; setup never resets shared Tailscale configuration.
+
+Updates stop the supervisor and verify its specific Java child and database writers are gone before selecting another immutable release. A backup captures PostgreSQL and the complete matching storage tree while the application is stopped. Restoration uses fresh destinations and the matching release. A schema-changing rollback requires a compatible binary or a matched database/storage restore, since replacing the JAR cannot reverse Flyway migrations. Forced task termination can leave a child process; the documented maintenance checks remain mandatory.
+
+Verification passed using Windows PowerShell 5.1. `scripts/Build-Deployment.ps1 -OutputDirectory <fresh-temp-release>` ran in a separate build worktree and passed 40 frontend tests/build, 16 backend tests and packaging; the final manifest recorded dirty source and matched the JAR checksum. `scripts/Test-Deployment.ps1 -ReleaseDirectory <temp-release>` passed packaged UI/JS MIME checks, API denial, CSRF, Secure/HttpOnly cookies, upload/restart byte persistence and an offline database/storage backup restored into fresh destinations with matching download bytes. `scripts/deployment/Test-DeploymentLauncher.ps1` passed ten checks, including expected error messages for invalid settings, corrupted bytes, traversal, inherited/broad configuration ACLs and storage junctions. `scripts/Test-Release.ps1 -SkipBrowserInstall` passed 16 unit/MVC, 35 integration, 40 frontend and six desktop/mobile browser tests. The test clusters and listeners stopped, and existing development services stayed available. Independent review prompted explicit source provenance and stronger rejection assertions; `git diff --check` passed.
+
+Desktop reboot without login, dedicated account permissions, real Tailscale HTTPS and unchanged Ollama access remain host acceptance checks. For manual acceptance, follow `DEPLOYMENT.md` on the production desktop, record a cold boot without user login, sign in over private HTTPS from the laptop, upload/restart/download and compare bytes, then perform an isolated restore drill while checking Ollama's original route.
 
 ### Release script argument-forwarding review follow-up
 

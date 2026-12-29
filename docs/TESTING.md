@@ -45,3 +45,17 @@ npm.cmd exec -- playwright show-report
 CI database passwords are public fixture values used only in disposable runner databases. Runtime hosting credentials remain external to the repository. The workflow does not deploy the application.
 
 Storage unit fixtures explicitly assign their temporary root to the running service account. Elevated Windows runners can otherwise create it under the Administrators group. Permission assertions check that ACL grants go only to the service account, including files whose default Windows owner is that privileged group. The provider's ownership and permission checks remain enabled.
+
+## Production packaging and isolated deployment checks
+
+Run `scripts/Build-Deployment.ps1 -OutputDirectory <new-release-directory>` from a separate build checkout with the same toolchain. It installs locked frontend dependencies, runs frontend tests/build and backend unit tests, and packages the built UI into the JAR. Use a separate checkout when a development Vite instance is running, since `npm ci` replaces that checkout's dependencies. `release.json` records the source commit, uncommitted-source flag, UTC build time and JAR checksum. A production release must come from the reviewed committed source; inspect `sourceDirty` before transferring it.
+
+```powershell
+.\scripts\deployment\Test-DeploymentLauncher.ps1
+.\scripts\deployment\Test-TaskRegistration.ps1
+.\scripts\Test-Deployment.ps1 -ReleaseDirectory <new-release-directory>
+```
+
+The launcher checks use disposable files and never register a real task. The deployment harness creates its own PostgreSQL cluster, non-superuser production-shaped database/role, random loopback ports and storage outside Git. It verifies the strict checksum manifest, packaged HTML/JS, private classpath-file denial, API denial, CSRF, Secure/HttpOnly/SameSite=Lax cookie attributes, upload bytes after a process restart, and a stopped database/storage backup restored into fresh destinations using `--no-owner --no-privileges`. Test HTTP requests explicitly carry cookies to inspect the production profile over isolated loopback; this does not verify a real TLS connection. The harness stops only its own Java process and cluster and restores libpq environment settings. Both fixture scripts clean up their generated temporary directories by default; pass `-KeepFixture` to retain them for inspection. Cleanup is restricted to the generated fixture and the deployment harness retains it if database shutdown cannot be confirmed.
+
+Task-registration checks mock Windows account and scheduling commands, covering privileged/nonlocal identities, Administrators membership, normalized task identity and trailing-path quoting without creating a host task. Launcher checks additionally exercise permission rejection, junctions, supervisor lock contention and bounded output logging with transient locks. Windows CI builds a production artifact and runs both scripts in addition to the existing checks. The PostgreSQL deployment harness is a native Windows local check. It never changes Tailscale, registers a task, touches production data or proves reboot behavior. The [desktop acceptance procedure](DEPLOYMENT.md#acceptance-record-still-required-on-the-desktop) separately verifies password-logon startup, real private HTTPS, restored data and unchanged Ollama access.

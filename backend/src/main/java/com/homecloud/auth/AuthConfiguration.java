@@ -86,6 +86,8 @@ class AuthConfiguration {
                         .authenticationEntryPoint((request, response, failure) -> AuthResponses.writeUnauthorized(response))
                         .accessDeniedHandler((request, response, failure) -> AuthResponses.writeForbidden(response)))
                 .authorizeHttpRequests(rules -> rules
+                        .requestMatchers(HttpMethod.GET, "/", "/index.html", "/assets/**").permitAll()
+                        .requestMatchers(HttpMethod.HEAD, "/", "/index.html", "/assets/**").permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/health", "/api/v1/auth/csrf").permitAll()
                         .requestMatchers(HttpMethod.HEAD, "/api/v1/health").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/v1/auth/register", "/api/v1/auth/login").permitAll()
